@@ -56,7 +56,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          - os: macos-latest
             arch: arm64
           - os: macos-15-intel
             arch: intel
@@ -86,6 +86,8 @@ jobs:
 
       - name: Ad-hoc sign and verify dotstealer.app
         run: |
+          # Clean any dangling symlinks inside bundled frameworks before deep codesign
+          find dist/dotstealer.app -type l ! -exec test -e {} \; -print -delete
           codesign --force --deep --sign - dist/dotstealer.app
           codesign --verify --deep --strict --verbose=2 dist/dotstealer.app
 

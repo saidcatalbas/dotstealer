@@ -110,19 +110,9 @@ a = Analysis(
     optimize=1,
 )
 
-# Filter out extraneous Qt binaries & translation files to keep bundle lean
-if IS_MAC:
-    DROP_BIN_PREFIXES = (
-        "qtqml",
-        "qtquick",
-        "qtnetwork",
-        "qtsql",
-        "qtpdf",
-        "qttest",
-        "qtxml",
-        "qtconcurrent",
-    )
-else:
+# Filter out extraneous Windows Qt binaries (on macOS, EXCLUDES already skips unused Qt
+# frameworks cleanly without leaving dangling .framework symlinks for codesign!)
+if not IS_MAC:
     DROP_BIN_PREFIXES = (
         "qt6qml",
         "qt6quick",
@@ -137,11 +127,10 @@ else:
         "qt6concurrent",
         "vulkan",
     )
-
-a.binaries = [
-    b for b in a.binaries
-    if not Path(b[0]).name.lower().startswith(DROP_BIN_PREFIXES)
-]
+    a.binaries = [
+        b for b in a.binaries
+        if not Path(b[0]).name.lower().startswith(DROP_BIN_PREFIXES)
+    ]
 a.datas = [
     d for d in a.datas
     if "translations" not in d[0].lower()
