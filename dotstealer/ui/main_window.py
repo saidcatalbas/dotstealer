@@ -40,7 +40,9 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__
+from ..core.auto_calibrator import auto_calibrate_page, auto_calibrate_subplot
 from ..core.calibration import CalibrationTransform, snap_calibration_to_bounds
+from ..core.ml_engine import get_ml_engine
 from ..core.color import rgb_to_lab
 from ..core.curve_tracer import (
     auto_detect_curves,
@@ -727,8 +729,20 @@ class MainWindow(QMainWindow):
         self.hdr_pin_place = SectionHeader("PIN PLACEMENT")
         lay.addWidget(self.hdr_pin_place)
 
+        ocr_row = QHBoxLayout()
+        ocr_row.setSpacing(6)
+        self.btn_auto_cal_ocr = QPushButton()
+        self.btn_auto_cal_ocr.setProperty("primary", True)
+        self.btn_auto_cal_ocr.clicked.connect(self.action_auto_calibrate_active)
+        self.btn_auto_cal_all = QPushButton()
+        self.btn_auto_cal_all.setProperty("mono", True)
+        self.btn_auto_cal_all.clicked.connect(self.action_auto_calibrate_all)
+        ocr_row.addWidget(self.btn_auto_cal_ocr, 1)
+        ocr_row.addWidget(self.btn_auto_cal_all, 1)
+        lay.addLayout(ocr_row)
+
         self.btn_snap_tab = QPushButton()
-        self.btn_snap_tab.setProperty("primary", True)
+        self.btn_snap_tab.setProperty("mono", True)
         self.btn_snap_tab.clicked.connect(self.action_snap_axes)
         lay.addWidget(self.btn_snap_tab)
 
@@ -983,6 +997,8 @@ class MainWindow(QMainWindow):
         self.chk_x_log.setText(tr(L, "chk_x_log"))
         self.chk_y_log.setText(tr(L, "chk_y_log"))
         self.hdr_pin_place.set_title(tr(L, "sec_pin_place"))
+        self.btn_auto_cal_ocr.setText(tr(L, "btn_auto_cal_ocr"))
+        self.btn_auto_cal_all.setText(tr(L, "btn_auto_cal_all"))
         self.btn_snap_tab.setText(tr(L, "btn_snap_detected"))
         self.btn_copy_cal_all.setText(tr(L, "btn_copy_cal_all"))
         self.btn_cal_tool.setText(tr(L, "btn_place_drag"))
@@ -1718,6 +1734,45 @@ class MainWindow(QMainWindow):
         self._push_undo()
         sp.calibration = snap_calibration_to_bounds(sp.bounds, existing=sp.calibration)
         self._set_status(f"[{sp.name}] CALIBRATION PINS SNAPPED TO SUBPLOT SPINES")
+        self._refresh_all()
+
+    def action_auto_calibrate_active(self) -> None:
+        sp = self._active_subplot()
+        if self._rgb is None or sp is None or self._page is None:
+            return
+        eng = get_ml_engine()
+        if not eng.is_ocr_available():
+            self._set_status(tr(self._lang, "msg_no_ocr_model"))
+            return
+        res = auto_calibrate_subplot(self._rgb, sp.bounds, bg_rgb=self._page.bg_rgb, engine=eng)
+        if not res.partial_ok:
+            self._set_status(f"[{sp.name}] OCR AUTO-CAL FOUND TOO FEW CONSISTENT TICKS")
+            return
+        self._push_undo()
+        sp.calibration = res.calibration
+        self._set_status(
+            f"[{sp.name}] AI OCR CALIBRATED · X={res.x_fit.n_inliers} ticks ({'LOG' if res.x_fit.is_log else 'LIN'}), "
+            f"Y={res.y_fit.n_inliers} ticks ({'LOG' if res.y_fit.is_log else 'LIN'})"
+        )
+        self._refresh_all()
+
+    def action_auto_calibrate_all(self) -> None:
+        if self._rgb is None or self._page is None or not self._page.subplots:
+            return
+        eng = get_ml_engine()
+        if not eng.is_ocr_available():
+            self._set_status(tr(self._lang, "msg_no_ocr_model"))
+            return
+        results = auto_calibrate_page(
+            self._rgb, [sp.bounds for sp in self._page.subplots], bg_rgb=self._page.bg_rgb, engine=eng
+        )
+        self._push_undo()
+        ok_cnt = 0
+        for sp, r in zip(self._page.subplots, results):
+            if r.partial_ok:
+                sp.calibration = r.calibration
+                ok_cnt += 1
+        self._set_status(f"AI OCR AUTO-CALIBRATED {ok_cnt}/{len(self._page.subplots)} SUBPLOTS")
         self._refresh_all()
 
     def action_clear_calibration(self) -> None:

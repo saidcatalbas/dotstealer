@@ -1477,13 +1477,63 @@ def analyze_single_subplot(
     frameless_boxes, text_mask = _detect_frameless_legends_and_text(
         lab_img, loc_lab, bounds, axis_mask, grid_mask, framed_boxes
     )
+    exclusions = framed_boxes + frameless_boxes
+
+    # Optional Option-B AI semantic segmentation refinement (plot_seg.onnx)
+    if rgb_img is not None:
+        from .ml_engine import get_ml_engine
+        eng = get_ml_engine()
+        if eng.is_seg_available():
+            x0, y0, x1, y1 = bounds.x_min, bounds.y_min, bounds.x_max, bounds.y_max
+            seg = eng.segment_subplot(rgb_img[y0:y1, x0:x1])
+            if seg is not None:
+                # 1) Merge AI text/legend mask (covers colored & frameless annotations cleanly)
+                ai_txt = ndimage.binary_dilation(seg.text_legend_mask, iterations=2)
+                text_mask[y0:y1, x0:x1] |= ai_txt
+
+                # Create crisp editable ExclusionBoxes for newly discovered AI text/legend blocks
+                closed_txt = ndimage.binary_closing(seg.text_legend_mask, structure=np.ones((7, 13), dtype=bool))
+                cc_lbl, n_cc = ndimage.label(closed_txt)
+                for cid in range(1, n_cc + 1):
+                    ys, xs = np.where(cc_lbl == cid)
+                    if len(ys) < 28:
+                        continue
+                    bx0 = max(x0, x0 + int(xs.min()) - 2)
+                    by0 = max(y0, y0 + int(ys.min()) - 2)
+                    bx1 = min(x1, x0 + int(xs.max()) + 3)
+                    by1 = min(y1, y0 + int(ys.max()) + 3)
+                    area = max(1, (bx1 - bx0) * (by1 - by0))
+                    # Skip if already mostly covered by an existing exclusion box
+                    covered = False
+                    for eb in exclusions:
+                        ix0, iy0 = max(bx0, eb.x_min), max(by0, eb.y_min)
+                        ix1, iy1 = min(bx1, eb.x_max), min(by1, eb.y_max)
+                        if ix1 > ix0 and iy1 > iy0 and ((ix1 - ix0) * (iy1 - iy0)) / area >= 0.55:
+                            covered = True
+                            break
+                    if not covered:
+                        exclusions.append(
+                            ExclusionBox(
+                                x_min=bx0,
+                                y_min=by0,
+                                x_max=bx1,
+                                y_max=by1,
+                                kind="legend_frameless",
+                                label="AI · TEXT",
+                                enabled=True,
+                            )
+                        )
+
+                # 2) Suppress vertical/horizontal reference lines in grid_mask (so AUTO ALL ignores them)
+                grid_mask[y0:y1, x0:x1] |= seg.ref_line_mask
+
     cal = snap_calibration_to_bounds(bounds)
     return SubplotContext(
         id=subplot_id or uuid.uuid4().hex[:8],
         name=name,
         bounds=bounds,
         calibration=cal,
-        exclusions=framed_boxes + frameless_boxes,
+        exclusions=exclusions,
         bg_rgb=loc_rgb,
         bg_lab=loc_lab,
         axis_mask=axis_mask,
@@ -1512,6 +1562,18 @@ def analyze_page_subplots(rgb_img: np.ndarray, lab_img: np.ndarray | None = None
             bg_rgb=bg_rgb,
         )
         subplots.append(sp)
+
+    # Optional Option-B Automatic OCR Axis Calibration (tick_ocr.onnx)
+    from .ml_engine import get_ml_engine
+    eng = get_ml_engine()
+    if subplots and eng.is_ocr_available():
+        from .auto_calibrator import auto_calibrate_page
+        cal_results = auto_calibrate_page(
+            rgb_img, [sp.bounds for sp in subplots], bg_rgb=bg_rgb, engine=eng
+        )
+        for sp, cr in zip(subplots, cal_results):
+            if cr.partial_ok:
+                sp.calibration = cr.calibration
 
     return PageAnalysis(
         image_width=w,

@@ -66,6 +66,14 @@ EXCLUDES = [
     "pandas",
 ]
 
+# Optional Option-B AI models: automatically bundled whenever .onnx files are placed in assets/models/
+MODEL_DIR = ROOT / "assets" / "models"
+ONNX_MODELS = list(MODEL_DIR.glob("*.onnx")) if MODEL_DIR.exists() else []
+EXTRA_DATAS = [(str(p), "assets/models") for p in ONNX_MODELS]
+EXTRA_HIDDEN = ["onnxruntime"] if ONNX_MODELS else []
+if not ONNX_MODELS:
+    EXCLUDES.append("onnxruntime")
+
 a = Analysis(
     [str(ROOT / "run_dotstealer.py")],
     pathex=[str(ROOT)],
@@ -76,8 +84,8 @@ a = Analysis(
         (str(ROOT / "assets" / "icon.png"), "assets"),
         (str(ROOT / "assets" / "arrow_down.png"), "assets"),
         (str(ROOT / "assets" / "arrow_up.png"), "assets"),
-    ],
-    hiddenimports=[],
+    ] + EXTRA_DATAS,
+    hiddenimports=EXTRA_HIDDEN,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
