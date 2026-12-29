@@ -1098,7 +1098,17 @@ class MainWindow(QMainWindow):
                 sp.grid_mask = prev.grid_mask
                 sp.text_mask = prev.text_mask
             else:
-                fresh = analyze_single_subplot(self._lab, self._page.bg_lab, sp.bounds, sp.name, subplot_id=sp.id)
+                fresh = analyze_single_subplot(
+                    self._lab,
+                    self._page.bg_lab,
+                    sp.bounds,
+                    sp.name,
+                    subplot_id=sp.id,
+                    rgb_img=self._rgb,
+                    bg_rgb=self._page.bg_rgb,
+                )
+                sp.bg_rgb = fresh.bg_rgb
+                sp.bg_lab = fresh.bg_lab
                 sp.axis_mask = fresh.axis_mask
                 sp.grid_mask = fresh.grid_mask
                 sp.text_mask = fresh.text_mask
@@ -1280,7 +1290,17 @@ class MainWindow(QMainWindow):
         if proj.get("subplots") and self._page is not None and self._lab is not None:
             loaded_sps: list[SubplotContext] = []
             for sp in proj["subplots"]:
-                fresh = analyze_single_subplot(self._lab, self._page.bg_lab, sp.bounds, sp.name, subplot_id=sp.id)
+                fresh = analyze_single_subplot(
+                    self._lab,
+                    self._page.bg_lab,
+                    sp.bounds,
+                    sp.name,
+                    subplot_id=sp.id,
+                    rgb_img=self._rgb,
+                    bg_rgb=self._page.bg_rgb,
+                )
+                sp.bg_rgb = fresh.bg_rgb
+                sp.bg_lab = fresh.bg_lab
                 sp.axis_mask = fresh.axis_mask
                 sp.grid_mask = fresh.grid_mask
                 sp.text_mask = fresh.text_mask
@@ -1349,7 +1369,14 @@ class MainWindow(QMainWindow):
             is_auto=False,
         )
         new_name = f"Plot {len(self._page.subplots) + 1}"
-        sp = analyze_single_subplot(self._lab, self._page.bg_lab, b, name=new_name)
+        sp = analyze_single_subplot(
+            self._lab,
+            self._page.bg_lab,
+            b,
+            name=new_name,
+            rgb_img=self._rgb,
+            bg_rgb=self._page.bg_rgb,
+        )
         self._page.subplots.append(sp)
         self._active_subplot_id = sp.id
         self._set_status(f"ADDED CUSTOM SUBPLOT: {sp.name.upper()}")

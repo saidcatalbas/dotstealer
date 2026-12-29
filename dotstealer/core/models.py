@@ -290,6 +290,8 @@ class SubplotContext:
     series: list[CurveSeries] = field(default_factory=list)
     active_series_id: str | None = None
     series_counter: int = 0
+    bg_rgb: tuple[int, int, int] | None = None
+    bg_lab: tuple[float, float, float] | None = None
     axis_mask: np.ndarray | None = None
     grid_mask: np.ndarray | None = None
     text_mask: np.ndarray | None = None
@@ -304,8 +306,8 @@ class SubplotContext:
         return PlotAnalysis(
             image_width=image_width,
             image_height=image_height,
-            bg_rgb=bg_rgb,
-            bg_lab=bg_lab,
+            bg_rgb=self.bg_rgb if self.bg_rgb is not None else bg_rgb,
+            bg_lab=self.bg_lab if self.bg_lab is not None else bg_lab,
             bounds=self.bounds,
             exclusions=self.exclusions,
             axis_mask=self.axis_mask,
@@ -329,6 +331,8 @@ class SubplotContext:
             "series": [s.to_dict() for s in self.series],
             "active_series_id": self.active_series_id,
             "series_counter": int(self.series_counter),
+            "bg_rgb": list(self.bg_rgb) if self.bg_rgb is not None else None,
+            "bg_lab": list(self.bg_lab) if self.bg_lab is not None else None,
         }
 
     @classmethod
@@ -343,6 +347,8 @@ class SubplotContext:
             series=series,
             active_series_id=d.get("active_series_id") or (series[0].id if series else None),
             series_counter=int(d.get("series_counter", len(series))),
+            bg_rgb=tuple(int(c) for c in d["bg_rgb"]) if d.get("bg_rgb") else None,
+            bg_lab=tuple(float(v) for v in d["bg_lab"]) if d.get("bg_lab") else None,
         )
 
 

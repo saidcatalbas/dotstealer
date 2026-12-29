@@ -1,28 +1,30 @@
-"""Automatic multi-subplot detection, axes spine snapping, gridline suppression, and legend/text rejection.
+"""Window-agnostic automatic plot & multi-subplot localization, legend rejection, and structure analysis.
 
-Handles:
-- Single full-page plots (closed box, open L-axes, frameless distinct background)
-- Multi-subplot pages (e.g., 2x2, 2x4, 4x2, 3x3 — 8+ subplots on a single page!)
-- Zero-spacing shared-axis grids (`wspace=0` / `hspace=0`)
-- Independent per-subplot legend rejection (framed + frameless), gridline masking, and axis snapping
+Works equally well on:
+- Cleanly cropped single plots and multi-subplot pages (1 to 8+ panels)
+- Full Windows desktop screenshots containing dark/light taskbars, browser chrome,
+  PDF viewer sidebars, dense paper paragraphs, LaTeX tables, and embedded plots
+- Closed-box frames, open L-axes, zero-spacing shared-spine grids (`wspace=0` / `hspace=0`),
+  and frameless distinct-background plots (Seaborn darkgrid / FacetGrid)
+- Independent per-subplot local background estimation, axis snapping, gridline masking,
+  and 3-layer legend/text rejection.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import uuid
 import numpy as np
 from scipy import ndimage
 
 from .calibration import snap_calibration_to_bounds
-from .color import estimate_background_rgb, rgb_to_lab
+from .color import estimate_background_rgb, rgb_to_lab, rgb_tuple_to_lab
 from .models import ExclusionBox, PageAnalysis, PlotAnalysis, PlotBounds, SubplotContext
 
 
 def _max_gap_1d(arr: np.ndarray) -> int:
     """Return length of the longest contiguous False gap in a 1D boolean array."""
-    if arr.size == 0:
-        return 0
-    if np.all(arr):
+    if arr.size == 0 or np.all(arr):
         return 0
     idx = np.flatnonzero(arr)
     if idx.size == 0:
@@ -57,17 +59,13 @@ def _all_runs_1d(arr: np.ndarray, min_len: int, max_gap: int = 2, min_density: f
 def _collapse_segments(
     raw_segs: list[tuple[int, int, int, float]],
 ) -> list[tuple[float, int, int, int, float]]:
-    """Merge adjacent 1-3px thick parallel line runs with matching endpoints into sub-pixel segments.
-
-    Input tuples: `(coord, start, end, mean_de)`
-    Output tuples: `(sub_coord, start, end, span, max_de)`
-    """
+    """Merge adjacent 1-3px thick parallel line runs with matching endpoints into sub-pixel segments."""
     if not raw_segs:
         return []
     raw_segs.sort(key=lambda t: (t[0], t[1]))
     groups: list[list[tuple[int, int, int, float]]] = []
     for seg in raw_segs:
-        c, s0, s1, de = seg
+        c, s0, s1, _ = seg
         placed = False
         for g in reversed(groups):
             gc, gs0, gs1, _ = g[-1]
@@ -111,31 +109,369 @@ def _make_bounds(sl: float, st: float, sr: float, sb: float, w: int, h: int, con
     )
 
 
+def _estimate_roi_background(
+    rgb_img: np.ndarray | None,
+    lab_img: np.ndarray,
+    x0: int,
+    y0: int,
+    x1: int,
+    y1: int,
+    fallback_rgb: tuple[int, int, int],
+    fallback_lab: tuple[float, float, float],
+) -> tuple[tuple[int, int, int], tuple[float, float, float]]:
+    """Estimate the local interior background color of a specific plot/subplot rectangle."""
+    h, w = lab_img.shape[:2]
+    ix0 = max(0, min(w - 1, x0 + 4))
+    ix1 = max(ix0 + 1, min(w, x1 - 4))
+    iy0 = max(0, min(h - 1, y0 + 4))
+    iy1 = max(iy0 + 1, min(h, y1 - 4))
+    if (ix1 - ix0) < 8 or (iy1 - iy0) < 8:
+        return fallback_rgb, fallback_lab
+
+    if rgb_img is not None:
+        return estimate_background_rgb(rgb_img[iy0:iy1, ix0:ix1])
+
+    # Lab-only fallback
+    step = max(1, int(np.sqrt((iy1 - iy0) * (ix1 - ix0) / 16000)))
+    sample = lab_img[iy0:iy1:step, ix0:ix1:step].reshape(-1, 3)
+    q = np.round(sample / 4.0).astype(np.int32)
+    keys = (q[:, 0] + 100) * 10000 + (q[:, 1] + 100) * 100 + (q[:, 2] + 100)
+    uniq, counts = np.unique(keys, return_counts=True)
+    dom = uniq[int(np.argmax(counts))]
+    med = np.median(sample[keys == dom], axis=0)
+    return fallback_rgb, (float(med[0]), float(med[1]), float(med[2]))
+
+
+def _compute_directional_ridge_maps(
+    lab_img: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Compute theme- and desktop-invariant thin horizontal/vertical neutral spine ridge maps.
+
+    A thin 1-5px axis spine differs sharply in luminance from BOTH sides (5..8px away),
+    whereas solid UI chrome edges (dark taskbars, browser sidebars, solid titlebars) are
+    step edges that only differ on ONE side and are therefore suppressed automatically.
+    """
+    h, w = lab_img.shape[:2]
+    L = lab_img[..., 0]
+    chroma = np.hypot(lab_img[..., 1], lab_img[..., 2])
+    neutral = chroma <= 28.0
+
+    # Horizontal thin ridge: vertical contrast on BOTH above (5, 8px) and below (5, 8px)
+    Lp_v = np.pad(L, ((8, 8), (0, 0)), mode="edge")
+    up = np.maximum(np.abs(L - Lp_v[3 : 3 + h, :]), np.abs(L - Lp_v[0:h, :]))
+    dn = np.maximum(np.abs(L - Lp_v[13 : 13 + h, :]), np.abs(L - Lp_v[16 : 16 + h, :]))
+    h_ridge = np.minimum(up, dn)
+
+    # Vertical thin ridge: horizontal contrast on BOTH left (5, 8px) and right (5, 8px)
+    Lp_h = np.pad(L, ((0, 0), (8, 8)), mode="edge")
+    lf = np.maximum(np.abs(L - Lp_h[:, 3 : 3 + w]), np.abs(L - Lp_h[:, 0:w]))
+    rt = np.maximum(np.abs(L - Lp_h[:, 13 : 13 + w]), np.abs(L - Lp_h[:, 16 : 16 + w]))
+    v_ridge = np.minimum(lf, rt)
+
+    h_fg = neutral & (h_ridge >= 16.0)
+    v_fg = neutral & (v_ridge >= 16.0)
+
+    # Zero out extreme 2px screen/image edge
+    if h > 40 and w > 40:
+        for arr in (h_fg, v_fg):
+            arr[:2, :] = False
+            arr[-2:, :] = False
+            arr[:, :2] = False
+            arr[:, -2:] = False
+
+    return h_fg, v_fg, h_ridge, v_ridge
+
+
+@dataclass
+class _PlotCandidate:
+    sl: float
+    st: float
+    sr: float
+    sb: float
+    spine_de: float
+    is_closed: bool
+    plot_score: float = 0.0
+    axis_score: float = 0.0
+    has_data_signal: bool = False
+    is_valid_plot: bool = False
+    is_text_only: bool = False
+
+    @property
+    def width(self) -> float:
+        return max(1.0, self.sr - self.sl)
+
+    @property
+    def height(self) -> float:
+        return max(1.0, self.sb - self.st)
+
+    @property
+    def area(self) -> float:
+        return self.width * self.height
+
+
+def _evaluate_plot_candidate(
+    rgb_img: np.ndarray | None,
+    lab_img: np.ndarray,
+    cand: _PlotCandidate,
+    fallback_rgb: tuple[int, int, int],
+    fallback_lab: tuple[float, float, float],
+) -> _PlotCandidate:
+    """Score how strongly a candidate rectangle exhibits genuine scientific plot structure.
+
+    Separates real scientific plots (colored curves, black curves, scatter markers,
+    ticks, external tick labels) from browser windows, sidebars, toolbars, LaTeX tables,
+    natural photographs, and framed legend boxes.
+    """
+    h, w = lab_img.shape[:2]
+    bw, bh = cand.width, cand.height
+    aspect = bw / max(bh, 1.0)
+    if aspect > 5.5 or aspect < (1.0 / 4.5):
+        cand.is_valid_plot = False
+        cand.plot_score = -1.0
+        return cand
+
+    x0 = max(0, int(round(cand.sl)) + 3)
+    x1 = min(w, int(round(cand.sr)) - 2)
+    y0 = max(0, int(round(cand.st)) + 3)
+    y1 = min(h, int(round(cand.sb)) - 2)
+    pw, ph = x1 - x0, y1 - y0
+    if pw < 36 or ph < 30:
+        cand.is_valid_plot = False
+        cand.plot_score = -1.0
+        return cand
+
+    # 1. Local interior background canvas uniformity (completely independent of outer desktop theme!)
+    _, bg_loc_lab = _estimate_roi_background(rgb_img, lab_img, x0, y0, x1, y1, fallback_rgb, fallback_lab)
+    roi_lab = lab_img[y0:y1, x0:x1]
+    b_lab = np.array(bg_loc_lab, dtype=np.float32)
+    de_loc = np.sqrt(np.sum((roi_lab - b_lab) ** 2, axis=-1))
+    chroma_roi = np.hypot(roi_lab[..., 1], roi_lab[..., 2])
+
+    bg_frac = float(np.mean(de_loc < 11.0))
+    fg_mask = de_loc >= 17.0
+    fg_frac = float(np.mean(fg_mask))
+
+    # Reject natural photographs / wallpaper (bg_frac < 0.30) and completely blank UI boxes (fg_frac < 0.0018)
+    if bg_frac < 0.30 or fg_frac < 0.0018:
+        cand.is_valid_plot = False
+        cand.plot_score = 0.0
+        return cand
+
+    # 2. Chromatic curve / marker evidence
+    chrom_fg = fg_mask & (chroma_roi >= 14.0)
+    chrom_area_frac = float(np.mean(chrom_fg))
+    chrom_col_frac = float(np.mean(np.any(chrom_fg, axis=0))) if np.any(chrom_fg) else 0.0
+
+    # 3. Structural connected-component analysis (curves & scatter vs tables/legends/UI text)
+    # Downsample slightly only if huge (e.g. giant 1800x950 browser window candidate!) for speed
+    ds = 2 if (pw * ph) > 450_000 else 1
+    fg_sub = fg_mask[::ds, ::ds]
+    chr_sub = chrom_fg[::ds, ::ds]
+    spw, sph = fg_sub.shape[1], fg_sub.shape[0]
+
+    labeled, n_lbl = ndimage.label(fg_sub, structure=np.ones((3, 3), dtype=np.int32))
+    slices = ndimage.find_objects(labeled) if n_lbl > 0 else []
+
+    has_sweeping_curve = False
+    curve_x_covered = np.zeros(spw, dtype=bool)
+    scatter_pts: list[tuple[float, float, int]] = []
+    glyph_area = 0
+    total_nonrule_area = 0
+
+    for idx, slc in enumerate(slices, start=1):
+        if slc is None:
+            continue
+        ry, rx = slc
+        ch = ry.stop - ry.start
+        cw = rx.stop - rx.start
+        area = int(np.sum(labeled[ry, rx] == idx))
+        if area < 3:
+            continue
+        fill = area / float(max(1, cw * ch))
+
+        # Ignore pure flat thin horizontal/vertical table rules spanning nearly full width/height
+        is_flat_rule = (ch <= max(2, 3 // ds) and cw >= int(0.82 * spw)) or (
+            cw <= max(2, 3 // ds) and ch >= int(0.82 * sph)
+        )
+        if is_flat_rule:
+            continue
+
+        total_nonrule_area += area
+        is_chrom_comp = bool(np.any(chr_sub[ry, rx] & (labeled[ry, rx] == idx)))
+
+        # Sweeping 2D curve component (colored OR monochrome black! Must span real 2D extent and NOT be a solid box)
+        if (
+            cw >= max(18 // ds, int(0.14 * spw))
+            and ch >= max(7 // ds, int(0.05 * sph))
+            and fill <= 0.56
+        ):
+            has_sweeping_curve = True
+            curve_x_covered[rx.start : rx.stop] = True
+        elif (
+            is_chrom_comp
+            and cw >= max(14 // ds, int(0.10 * spw))
+            and fill <= 0.65
+            and cw <= int(0.99 * spw)
+        ):
+            curve_x_covered[rx.start : rx.stop] = True
+        elif (
+            (cw <= max(18 // ds, int(0.045 * spw)))
+            and (ch <= max(20 // ds, int(0.065 * sph)))
+        ):
+            # Compact glyph OR scatter marker
+            if is_chrom_comp and area >= max(4, 9 // (ds * ds)):
+                scatter_pts.append((0.5 * (rx.start + rx.stop), 0.5 * (ry.start + ry.stop), area))
+            elif not is_chrom_comp and ch >= max(3, 5 // ds):
+                glyph_area += area
+                if fill >= 0.48 and 0.65 <= (cw / max(1.0, float(ch))) <= 1.55 and area >= max(5, 12 // (ds * ds)):
+                    scatter_pts.append((0.5 * (rx.start + rx.stop), 0.5 * (ry.start + ry.stop), area))
+
+    curve_x_frac = float(np.mean(curve_x_covered))
+
+    # Scatter pattern check: >= 5 similar-sized markers distributed across >= 30% of X and >= 12% of Y
+    has_scatter = False
+    if len(scatter_pts) >= 5:
+        sxs = np.array([p[0] for p in scatter_pts], dtype=np.float64)
+        sys_ = np.array([p[1] for p in scatter_pts], dtype=np.float64)
+        if (sxs.max() - sxs.min()) >= 0.30 * spw and (sys_.max() - sys_.min()) >= 0.12 * sph:
+            has_scatter = True
+
+    glyph_ratio = glyph_area / float(max(1, total_nonrule_area))
+    is_text_only = (
+        (not has_sweeping_curve)
+        and (not has_scatter)
+        and (chrom_col_frac < 0.16)
+        and (glyph_ratio >= 0.45 or total_nonrule_area < 20)
+    )
+
+    # 4. External Axis Tick Labels & Spine Tick Stubs (massive discriminator vs browser chrome / tables / legends!)
+    axis_score = 0.0
+
+    # 4a. Check bottom & left spine perpendicular tick marks (thin 1-3px stubs, 3..10px depth)
+    tick_count = 0
+    # Bottom inward ticks
+    b_strip = de_loc[max(0, ph - 10) : ph, max(0, 6) : max(7, pw - 6)]
+    if b_strip.size > 0:
+        b_col_has = np.mean((b_strip >= 18.0) & (chroma_roi[max(0, ph - 10) : ph, max(0, 6) : max(7, pw - 6)] <= 26.0), axis=0) >= 0.35
+        b_runs = _all_runs_1d(b_col_has, min_len=1, max_gap=0, min_density=1.0)
+        tick_count += sum(1 for rs, re in b_runs if (re - rs + 1) <= 3)
+
+    # Left inward ticks
+    l_strip = de_loc[max(0, 6) : max(7, ph - 6), 0 : min(pw, 10)]
+    if l_strip.size > 0:
+        l_row_has = np.mean((l_strip >= 18.0) & (chroma_roi[max(0, 6) : max(7, ph - 6), 0 : min(pw, 10)] <= 26.0), axis=1) >= 0.35
+        l_runs = _all_runs_1d(l_row_has, min_len=1, max_gap=0, min_density=1.0)
+        tick_count += sum(1 for rs, re in l_runs if (re - rs + 1) <= 3)
+
+    if tick_count >= 4:
+        axis_score += 0.28
+    elif tick_count >= 2:
+        axis_score += 0.16
+
+    # 4b. Check external tick-label bands directly BELOW bottom spine & LEFT of left spine
+    def _has_tick_labels(sy0: int, sy1: int, sx0: int, sx1: int, along_axis: int) -> bool:
+        if sy1 - sy0 < 8 or sx1 - sx0 < 20:
+            return False
+        strip = lab_img[sy0:sy1, sx0:sx1]
+        # Background of the label margin strip itself
+        med_bg = np.median(strip.reshape(-1, 3), axis=0)
+        s_de = np.sqrt(np.sum((strip - med_bg) ** 2, axis=-1))
+        # Margin around real tick labels is predominantly clean uniform background (>= 65%)
+        s_bg_frac = float(np.mean(s_de < 12.0))
+        if s_bg_frac < 0.62:
+            return False
+        ink = s_de >= 22.0
+        if float(np.mean(ink)) < 0.008 or float(np.mean(ink)) > 0.28:
+            return False
+        # Must have >= 2 separated compact text clusters along the axis (like "0", "20", "40", ...)
+        proj = np.any(ink, axis=0) if along_axis == 0 else np.any(ink, axis=1)
+        # Allow small 4px kerning gap inside multi-digit labels like "100" or "0.5"
+        clusters = _all_runs_1d(proj, min_len=3, max_gap=4, min_density=0.35)
+        span_axis = (sx1 - sx0) if along_axis == 0 else (sy1 - sy0)
+        compact = [c for c in clusters if (c[1] - c[0] + 1) <= max(46, int(0.24 * span_axis))]
+        return len(compact) >= 2
+
+    sb_i, st_i = int(round(cand.sb)), int(round(cand.st))
+    sl_i, sr_i = int(round(cand.sl)), int(round(cand.sr))
+
+    b_lbl_ok = _has_tick_labels(
+        min(h, sb_i + 3),
+        min(h, sb_i + min(34, max(18, int(0.20 * bh)))),
+        max(0, sl_i - 10),
+        min(w, sr_i + 12),
+        along_axis=0,
+    )
+    l_lbl_ok = _has_tick_labels(
+        max(0, st_i - 8),
+        min(h, sb_i + 10),
+        max(0, sl_i - min(54, max(24, int(0.26 * bw)))),
+        max(0, sl_i - 3),
+        along_axis=1,
+    )
+    if b_lbl_ok and l_lbl_ok:
+        axis_score += 0.36
+    elif b_lbl_ok or l_lbl_ok:
+        axis_score += 0.18
+
+    # 5. Aggregate final plot score & validity
+    # Note: colored solid fills (like giant colored UI banners) are penalized if chrom_area_frac > 0.35
+    chrom_term = min(0.45, chrom_col_frac * 0.55) if chrom_area_frac <= 0.35 else 0.0
+    curve_term = (0.35 if has_sweeping_curve else 0.0) + min(0.25, curve_x_frac * 0.30)
+    scatter_term = 0.35 if has_scatter else 0.0
+    data_term = max(chrom_term, curve_term, scatter_term)
+
+    has_data_signal = (
+        has_sweeping_curve
+        or has_scatter
+        or (chrom_col_frac >= 0.22 and chrom_area_frac <= 0.35)
+        or (curve_x_frac >= 0.28 and not is_text_only)
+    )
+
+    bg_bonus = 0.12 if (0.52 <= bg_frac <= 0.992) else 0.0
+    closed_bonus = 0.08 if cand.is_closed else 0.0
+    contrast_bonus = min(0.15, cand.spine_de / 500.0)
+    text_penalty = 0.45 if is_text_only else 0.0
+
+    # Slight penalty for giant screen-spanning frames (> 82% of both W & H) unless clean plot
+    screen_frac_w = bw / float(max(1, w))
+    screen_frac_h = bh / float(max(1, h))
+    chrome_penalty = 0.22 if (screen_frac_w > 0.88 and screen_frac_h > 0.82 and axis_score < 0.20) else 0.0
+
+    score = data_term + axis_score + bg_bonus + closed_bonus + contrast_bonus - text_penalty - chrome_penalty
+
+    cand.axis_score = axis_score
+    cand.has_data_signal = has_data_signal
+    cand.is_text_only = is_text_only
+    cand.plot_score = score
+    cand.is_valid_plot = bool((not is_text_only) and (has_data_signal or axis_score >= 0.32) and score >= 0.36)
+    return cand
+
+
 def _maybe_subdivide_shared_grid(
-    box: tuple[float, float, float, float, float],
-    spine_fg: np.ndarray,
-    de_bg: np.ndarray,
-) -> list[tuple[float, float, float, float, float]]:
+    cand: _PlotCandidate,
+    v_fg: np.ndarray,
+    h_fg: np.ndarray,
+    v_ridge: np.ndarray,
+    h_ridge: np.ndarray,
+) -> list[_PlotCandidate]:
     """Detect zero-spacing shared-axis grids (`wspace=0` / `hspace=0`) inside a single outer frame."""
-    sl, st, sr, sb, outer_de = box
+    sl, st, sr, sb, outer_de = cand.sl, cand.st, cand.sr, cand.sb, cand.spine_de
     x0, x1 = int(round(sl)), int(round(sr))
     y0, y1 = int(round(st)), int(round(sb))
-    bw = x1 - x0
-    bh = y1 - y0
+    bw, bh = x1 - x0, y1 - y0
     if bw < 140 and bh < 140:
-        return [box]
+        return [cand]
 
-    # Look for full-span internal vertical spines matching outer spine darkness
     v_cuts: list[float] = []
     if bw >= 160:
         inner_x_lo = x0 + max(30, int(0.10 * bw))
         inner_x_hi = x1 - max(30, int(0.10 * bw))
         raw_v = []
         for x in range(inner_x_lo, inner_x_hi + 1):
-            col = spine_fg[y0 + 2 : y1 - 1, x]
+            col = v_fg[y0 + 2 : y1 - 1, x]
             if col.size > 0 and float(np.mean(col)) >= 0.90:
-                m_de = float(np.mean(de_bg[y0 + 2 : y1 - 1, x][col]))
-                if m_de >= max(28.0, 0.82 * outer_de):
+                m_de = float(np.mean(v_ridge[y0 + 2 : y1 - 1, x][col]))
+                if m_de >= max(26.0, 0.78 * outer_de):
                     raw_v.append((x, y0, y1, m_de))
         for pos, _, _, _, _ in _collapse_segments(raw_v):
             v_cuts.append(pos)
@@ -146,10 +482,10 @@ def _maybe_subdivide_shared_grid(
         inner_y_hi = y1 - max(30, int(0.10 * bh))
         raw_h = []
         for y in range(inner_y_lo, inner_y_hi + 1):
-            row = spine_fg[y, x0 + 2 : x1 - 1]
+            row = h_fg[y, x0 + 2 : x1 - 1]
             if row.size > 0 and float(np.mean(row)) >= 0.90:
-                m_de = float(np.mean(de_bg[y, x0 + 2 : x1 - 1][row]))
-                if m_de >= max(28.0, 0.82 * outer_de):
+                m_de = float(np.mean(h_ridge[y, x0 + 2 : x1 - 1][row]))
+                if m_de >= max(26.0, 0.78 * outer_de):
                     raw_h.append((y, x0, x1, m_de))
         for pos, _, _, _, _ in _collapse_segments(raw_h):
             h_cuts.append(pos)
@@ -161,14 +497,11 @@ def _maybe_subdivide_shared_grid(
         spans = np.diff(edges)
         if np.any(spans < 45.0):
             return False
-        ratio = float(np.max(spans) / max(float(np.min(spans)), 1e-6))
-        return ratio <= 1.08
+        return float(np.max(spans) / max(float(np.min(spans)), 1e-6)) <= 1.08
 
     use_v = _is_regular_partition(sl, sr, v_cuts)
     use_h = _is_regular_partition(st, sb, h_cuts)
 
-    # Guard against a single black reference line (axhline(0)) splitting 1 plot in half:
-    # Require >= 2 cuts OR both horizontal & vertical cuts OR exact equal half (< 3% tolerance)
     if use_v and not use_h and len(v_cuts) == 1:
         edges = [sl, v_cuts[0], sr]
         if abs((edges[1] - edges[0]) - (edges[2] - edges[1])) / max(bw, 1) > 0.03:
@@ -179,16 +512,128 @@ def _maybe_subdivide_shared_grid(
             use_h = False
 
     if not use_v and not use_h:
-        return [box]
+        return [cand]
 
     xs = [sl] + (sorted(v_cuts) if use_v else []) + [sr]
     ys = [st] + (sorted(h_cuts) if use_h else []) + [sb]
 
-    cells: list[tuple[float, float, float, float, float]] = []
+    cells: list[_PlotCandidate] = []
     for r in range(len(ys) - 1):
         for c in range(len(xs) - 1):
-            cells.append((xs[c], ys[r], xs[c + 1], ys[r + 1], outer_de))
+            cells.append(_PlotCandidate(xs[c], ys[r], xs[c + 1], ys[r + 1], outer_de, is_closed=True))
     return cells
+
+
+def _resolve_plot_hierarchy(candidates: list[_PlotCandidate], img_w: int, img_h: int) -> list[_PlotCandidate]:
+    """Resolve nested rectangles intelligently:
+    - Outer browser/PDF/window chrome enclosing real scientific plot(s) -> DROP outer chrome, KEEP real plot(s)!
+    - Real scientific plot enclosing a framed legend/text box -> KEEP real plot, DROP inner legend!
+    - Stray non-plot UI boxes (tables, sidebars, toolbars) alongside real plots -> DROP non-plots!
+    """
+    if not candidates:
+        return []
+
+    # 1. Deduplicate near-identical overlapping boxes (IoU > 0.60), keeping higher plot_score
+    cands = sorted(candidates, key=lambda c: (c.is_valid_plot, c.plot_score, c.area), reverse=True)
+    dedup: list[_PlotCandidate] = []
+    for c in cands:
+        dup = False
+        for k in dedup:
+            ix0 = max(c.sl, k.sl)
+            iy0 = max(c.st, k.st)
+            ix1 = min(c.sr, k.sr)
+            iy1 = min(c.sb, k.sb)
+            if ix1 > ix0 and iy1 > iy0:
+                inter = (ix1 - ix0) * (iy1 - iy0)
+                iou = inter / max(1.0, c.area + k.area - inter)
+                if iou > 0.55:
+                    dup = True
+                    break
+        if not dup:
+            dedup.append(c)
+
+    # 2. If any genuine valid plots exist, discard obvious non-plot UI boxes (tables, legends, sidebars)
+    valid_pool = [c for c in dedup if c.is_valid_plot]
+    pool = valid_pool if valid_pool else dedup
+
+    # 3. Resolve parent/child containment using scientific plot evidence rather than blind area!
+    def _contains(outer: _PlotCandidate, inner: _PlotCandidate) -> bool:
+        if outer is inner or outer.area <= inner.area * 1.15:
+            return False
+        ix0 = max(outer.sl, inner.sl)
+        iy0 = max(outer.st, inner.st)
+        ix1 = min(outer.sr, inner.sr)
+        iy1 = min(outer.sb, inner.sb)
+        if ix1 <= ix0 or iy1 <= iy0:
+            return False
+        inter = (ix1 - ix0) * (iy1 - iy0)
+        return (inter / max(1.0, inner.area)) >= 0.78
+
+    # First check which outer containers wrap 1+ clearly valid inner plots (e.g., browser/PDF window!)
+    dropped = [False] * len(pool)
+    for i, outer in enumerate(pool):
+        if dropped[i]:
+            continue
+        children = [j for j, inner in enumerate(pool) if not dropped[j] and _contains(outer, inner)]
+        if not children:
+            continue
+
+        # Count mutually disjoint valid children inside `outer`
+        valid_children = [j for j in children if pool[j].is_valid_plot and pool[j].has_data_signal]
+        if len(valid_children) >= 2:
+            # Outer box encloses 2+ genuine subplots (e.g. PDF viewer window enclosing 8 subplots!) -> drop outer!
+            dropped[i] = True
+            continue
+
+        if len(valid_children) == 1:
+            child = pool[valid_children[0]]
+            # Distinguish (Window/Page Frame enclosing 1 real plot) vs (Real Plot enclosing a tiny inset/legend)
+            outer_is_window = (
+                (child.axis_score > outer.axis_score + 0.05)
+                or (child.plot_score >= outer.plot_score - 0.04 and child.has_data_signal and child.area >= 0.04 * img_w * img_h)
+                or (outer.width > 0.84 * img_w and outer.height > 0.78 * img_h and child.axis_score >= 0.16)
+            )
+            if outer_is_window:
+                dropped[i] = True
+            else:
+                dropped[valid_children[0]] = True
+        else:
+            # Children are non-plot interior elements (e.g. framed legend boxes) -> drop children!
+            for j in children:
+                dropped[j] = True
+
+    survivors = [c for idx, c in enumerate(pool) if not dropped[idx]]
+
+    # 4. Final overlap cleanup (keep higher-scoring plot when two partial boxes still collide)
+    survivors.sort(key=lambda c: (c.plot_score, c.area), reverse=True)
+    kept: list[_PlotCandidate] = []
+    for c in survivors:
+        collides = False
+        for k in kept:
+            ix0 = max(c.sl, k.sl)
+            iy0 = max(c.st, k.st)
+            ix1 = min(c.sr, k.sr)
+            iy1 = min(c.sb, k.sb)
+            if ix1 > ix0 and iy1 > iy0:
+                inter = (ix1 - ix0) * (iy1 - iy0)
+                if inter >= 0.35 * min(c.area, k.area):
+                    collides = True
+                    break
+        if not collides:
+            kept.append(c)
+
+    # Filter out tiny stray noise fragments if clean sibling subplots exist
+    if kept:
+        max_area = max(c.area for c in kept)
+        max_score = max(c.plot_score for c in kept)
+        # Keep genuine plots: reasonable size relative to largest plot AND strong plot score
+        filtered = [
+            c for c in kept
+            if c.area >= 0.12 * max_area and c.area >= 0.008 * img_w * img_h and c.plot_score >= max(0.32, max_score - 0.55)
+        ]
+        if filtered:
+            return filtered
+    return kept
 
 
 def _sort_reading_order(boxes: list[PlotBounds]) -> list[PlotBounds]:
@@ -221,109 +666,84 @@ def _sort_reading_order(boxes: list[PlotBounds]) -> list[PlotBounds]:
 def detect_all_plot_bounds(
     lab_img: np.ndarray,
     bg_lab: tuple[float, float, float],
+    rgb_img: np.ndarray | None = None,
+    bg_rgb: tuple[int, int, int] = (255, 255, 255),
 ) -> list[PlotBounds]:
-    """Detect ALL plot / subplot axis frames on a single- or multi-panel figure page."""
+    """Detect ALL genuine scientific plot / subplot frames regardless of surrounding windows or desktop theme."""
     h, w = lab_img.shape[:2]
-    b_lab = np.array(bg_lab, dtype=np.float32)
-    diff = lab_img - b_lab
-    de_bg = np.sqrt(np.sum(diff * diff, axis=-1))
-    chroma = np.hypot(lab_img[..., 1], lab_img[..., 2])
 
-    # Neutral strong foreground (classic black / dark-gray plot spines)
-    spine_fg = (de_bg >= 18.0) & (chroma <= 26.0)
-    margin = 2 if (h > 40 and w > 40) else 0
-    if margin > 0:
-        spine_fg[:margin, :] = False
-        spine_fg[-margin:, :] = False
-        spine_fg[:, :margin] = False
-        spine_fg[:, -margin:] = False
+    # Step 1: Theme-invariant local directional ridge maps (ignores solid dark taskbars & sidebars!)
+    h_fg, v_fg, h_ridge, v_ridge = _compute_directional_ridge_maps(lab_img)
 
-    # Adaptive minimum subplot spine size: supports up to 4x4 / 2x5 multi-panel pages!
-    min_seg_w = max(44, int(0.075 * w))
-    min_seg_h = max(38, int(0.075 * h))
+    min_seg_w = max(44, int(0.065 * w))
+    min_seg_h = max(38, int(0.065 * h))
 
-    # Vectorized pre-filter: only scan rows/cols with enough foreground pixels
-    row_counts = np.sum(spine_fg, axis=1)
-    col_counts = np.sum(spine_fg, axis=0)
+    row_counts = np.sum(h_fg, axis=1)
+    col_counts = np.sum(v_fg, axis=0)
 
     raw_h: list[tuple[int, int, int, float]] = []
     for y in np.flatnonzero(row_counts >= min_seg_w):
         yi = int(y)
-        if yi < margin or yi >= h - margin:
-            continue
-        for x0, x1 in _all_runs_1d(spine_fg[yi], min_len=min_seg_w, max_gap=2, min_density=0.78):
-            # Reject thick filled solid bands (not thin 1-5px axis spines)
-            if yi > 4 and yi < h - 5:
-                if np.mean(spine_fg[yi - 4, x0 : x1 + 1]) > 0.65 and np.mean(spine_fg[yi + 4, x0 : x1 + 1]) > 0.65:
-                    continue
-            m_de = float(np.mean(de_bg[yi, x0 : x1 + 1][spine_fg[yi, x0 : x1 + 1]]))
+        for x0, x1 in _all_runs_1d(h_fg[yi], min_len=min_seg_w, max_gap=2, min_density=0.78):
+            m_de = float(np.mean(h_ridge[yi, x0 : x1 + 1][h_fg[yi, x0 : x1 + 1]]))
             raw_h.append((yi, x0, x1, m_de))
 
     raw_v: list[tuple[int, int, int, float]] = []
     for x in np.flatnonzero(col_counts >= min_seg_h):
         xi = int(x)
-        if xi < margin or xi >= w - margin:
-            continue
-        for y0, y1 in _all_runs_1d(spine_fg[:, xi], min_len=min_seg_h, max_gap=2, min_density=0.78):
-            if xi > 4 and xi < w - 5:
-                if np.mean(spine_fg[y0 : y1 + 1, xi - 4]) > 0.65 and np.mean(spine_fg[y0 : y1 + 1, xi + 4]) > 0.65:
-                    continue
-            m_de = float(np.mean(de_bg[y0 : y1 + 1, xi][spine_fg[y0 : y1 + 1, xi]]))
+        for y0, y1 in _all_runs_1d(v_fg[:, xi], min_len=min_seg_h, max_gap=2, min_density=0.78):
+            m_de = float(np.mean(v_ridge[y0 : y1 + 1, xi][v_fg[y0 : y1 + 1, xi]]))
             raw_v.append((xi, y0, y1, m_de))
 
     h_lines = _collapse_segments(raw_h)
     v_lines = _collapse_segments(raw_v)
 
-    # Filter out pale gridlines when strong dark axis spines exist
+    # Filter out pale gridlines when strong dark/crisp spines exist
     if h_lines:
         max_h_de = max(l[4] for l in h_lines)
-        strong_h = [l for l in h_lines if l[4] >= max(24.0, 0.52 * max_h_de)]
+        strong_h = [l for l in h_lines if l[4] >= max(22.0, 0.48 * max_h_de)]
         if strong_h:
             h_lines = strong_h
     if v_lines:
         max_v_de = max(l[4] for l in v_lines)
-        strong_v = [l for l in v_lines if l[4] >= max(24.0, 0.52 * max_v_de)]
+        strong_v = [l for l in v_lines if l[4] >= max(22.0, 0.48 * max_v_de)]
         if strong_v:
             v_lines = strong_v
 
     # ------------------------------------------------------------------
-    # Pass A: Closed-Box Subplots (Top + Bottom + Left + Right spines)
+    # Pass A: Closed-Box Candidate Assembly (Continuous 4-wall frames)
     # ------------------------------------------------------------------
-    closed_raw: list[tuple[float, float, float, float, float]] = []  # (sl, st, sr, sb, mean_de)
+    closed_raw: list[_PlotCandidate] = []
     for i in range(len(h_lines)):
         yt, xts, xte, _, tde = h_lines[i]
         for j in range(i + 1, len(h_lines)):
             yb, xbs, xbe, _, bde = h_lines[j]
             bh = yb - yt
-            if bh < min_seg_h or bh > 0.96 * h:
+            if bh < min_seg_h or bh > 0.98 * h:
                 continue
             if abs(xts - xbs) > 10 or abs(xte - xbe) > 10:
                 continue
             x0 = int(round(0.5 * (xts + xbs)))
             x1 = int(round(0.5 * (xte + xbe)))
             bw = x1 - x0
-            if bw < min_seg_w or bw > 0.96 * w:
+            if bw < min_seg_w or bw > 0.98 * w:
                 continue
 
-            # Verify CONTINUOUS vertical left & right spine walls along [yt+2, yb-2]
-            # (strict max-gap check prevents fusing vertically stacked subplots across a white gutter!)
             ylo = max(0, int(round(yt)) + 2)
             yhi = min(h, int(round(yb)) - 1)
             if yhi <= ylo + 10:
                 continue
 
-            l_band = spine_fg[ylo:yhi, max(0, x0 - 4) : min(w, x0 + 5)]
-            r_band = spine_fg[ylo:yhi, max(0, x1 - 4) : min(w, x1 + 5)]
+            l_band = v_fg[ylo:yhi, max(0, x0 - 4) : min(w, x0 + 5)]
+            r_band = v_fg[ylo:yhi, max(0, x1 - 4) : min(w, x1 + 5)]
             if l_band.size == 0 or r_band.size == 0:
                 continue
-            # Collapse 3px band horizontally (OR across ±1px) to tolerate tiny 1px scan skew
+
             l_col_occ = np.mean(l_band, axis=0)
             r_col_occ = np.mean(r_band, axis=0)
             l_best = int(np.argmax(l_col_occ))
             r_best = int(np.argmax(r_col_occ))
-            l_occ = float(l_col_occ[l_best])
-            r_occ = float(r_col_occ[r_best])
-            if l_occ < 0.80 or r_occ < 0.80:
+            if float(l_col_occ[l_best]) < 0.80 or float(r_col_occ[r_best]) < 0.80:
                 continue
 
             l_wall = np.any(l_band[:, max(0, l_best - 1) : min(l_band.shape[1], l_best + 2)], axis=1)
@@ -334,45 +754,19 @@ def detect_all_plot_bounds(
 
             sl = float(max(0, x0 - 4) + l_best)
             sr = float(max(0, x1 - 4) + r_best)
-
-            # Compute side spine contrast to avoid matching faint legend frames when dark spines exist
-            l_de = float(np.mean(de_bg[ylo:yhi, int(sl)]))
-            r_de = float(np.mean(de_bg[ylo:yhi, int(sr)]))
+            l_de = float(np.mean(v_ridge[ylo:yhi, int(sl)]))
+            r_de = float(np.mean(v_ridge[ylo:yhi, int(sr)]))
             box_de = 0.25 * (tde + bde + l_de + r_de)
-            closed_raw.append((sl, yt, sr, yb, box_de))
+            closed_raw.append(_PlotCandidate(sl, yt, sr, yb, box_de, is_closed=True))
 
-    # Reject any closed box strictly enclosed inside a larger closed box (framed legend boxes!)
-    closed_raw.sort(key=lambda b: (b[2] - b[0]) * (b[3] - b[1]), reverse=True)
-    closed_pruned: list[tuple[float, float, float, float, float]] = []
-    for cand in closed_raw:
-        csl, cst, csr, csb, cde = cand
-        c_area = max(1.0, (csr - csl) * (csb - cst))
-        skip = False
-        for kept in closed_pruned:
-            ksl, kst, ksr, ksb, _ = kept
-            ix0 = max(csl, ksl)
-            iy0 = max(cst, kst)
-            ix1 = min(csr, ksr)
-            iy1 = min(csb, ksb)
-            if ix1 > ix0 and iy1 > iy0:
-                inter = (ix1 - ix0) * (iy1 - iy0)
-                k_area = max(1.0, (ksr - ksl) * (ksb - kst))
-                # Strictly nested inside larger frame (framed legend or grid cell) or near-duplicate
-                if inter >= 0.75 * c_area or (inter / (c_area + k_area - inter)) > 0.35:
-                    skip = True
-                    break
-        if not skip:
-            closed_pruned.append(cand)
-
-    # Check if any large closed box is actually a zero-spacing shared-axis grid (wspace=0 / hspace=0)
-    closed_expanded: list[tuple[float, float, float, float, float]] = []
-    for box in closed_pruned:
-        closed_expanded.extend(_maybe_subdivide_shared_grid(box, spine_fg, de_bg))
+    # Expand zero-spacing shared-axis grids (`wspace=0` / `hspace=0`) before scoring
+    all_candidates: list[_PlotCandidate] = []
+    for c in closed_raw:
+        all_candidates.extend(_maybe_subdivide_shared_grid(c, v_fg, h_fg, v_ridge, h_ridge))
 
     # ------------------------------------------------------------------
-    # Pass B: Open L-Axes Subplots (Left + Bottom spines only)
+    # Pass B: Open L-Axes Candidate Assembly (Left + Bottom spines only)
     # ------------------------------------------------------------------
-    open_cands: list[tuple[float, float, float, float, float]] = []
     for by, bx0, bx1, _, bde in h_lines:
         for lx, ly0, ly1, _, lde in v_lines:
             if abs(lx - bx0) <= 12 and abs(by - ly1) <= 12:
@@ -380,48 +774,32 @@ def detect_all_plot_bounds(
                 bh = by - ly0
                 if bw < min_seg_w or bh < min_seg_h:
                     continue
-                if (bw * bh) / float(w * h) > 0.95:
+                if (bw * bh) / float(w * h) > 0.96:
                     continue
-                open_cands.append((lx, float(ly0), float(bx1), by, 0.5 * (bde + lde)))
+                all_candidates.append(_PlotCandidate(lx, float(ly0), float(bx1), by, 0.5 * (bde + lde), is_closed=False))
 
-    # Merge Pass A (higher priority) + non-overlapping Pass B open-axes subplots
-    final_raw: list[tuple[float, float, float, float, float]] = list(closed_expanded)
-    open_cands.sort(key=lambda b: (b[2] - b[0]) * (b[3] - b[1]), reverse=True)
-    for cand in open_cands:
-        csl, cst, csr, csb, _ = cand
-        c_area = max(1.0, (csr - csl) * (csb - cst))
-        overlaps = False
-        for kept in final_raw:
-            ksl, kst, ksr, ksb, _ = kept
-            ix0 = max(csl, ksl)
-            iy0 = max(cst, kst)
-            ix1 = min(csr, ksr)
-            iy1 = min(csb, ksb)
-            if ix1 > ix0 and iy1 > iy0:
-                inter = (ix1 - ix0) * (iy1 - iy0)
-                if inter >= 0.35 * min(c_area, max(1.0, (ksr - ksl) * (ksb - kst))):
-                    overlaps = True
-                    break
-        if not overlaps:
-            final_raw.append(cand)
-
-    # Filter out accidental giant page-border boxes if they enclose multiple valid subplots
-    if final_raw:
-        # Remove tiny noisy artifacts if clean much-larger sibling panels exist
-        areas = [(b[2] - b[0]) * (b[3] - b[1]) for b in final_raw]
-        max_area = max(areas)
-        # Keep subplots that are at least 12% of the largest detected subplot (allows inset/asymmetric panels while dropping noise)
-        filtered = [b for b, a in zip(final_raw, areas) if a >= 0.12 * max_area and a >= 0.012 * w * h]
-        if filtered:
+    # ------------------------------------------------------------------
+    # Evaluate Plot-Likeness Score & Resolve Window vs Plot vs Legend Hierarchy!
+    # ------------------------------------------------------------------
+    if all_candidates:
+        scored = [
+            _evaluate_plot_candidate(rgb_img, lab_img, c, bg_rgb, bg_lab)
+            for c in all_candidates
+        ]
+        # Keep only candidates with non-negative structural validity
+        viable = [c for c in scored if c.plot_score > 0.10]
+        resolved = _resolve_plot_hierarchy(viable, w, h)
+        if resolved:
             bounds_list = [
-                _make_bounds(sl, st, sr, sb, w, h, conf=min(1.0, de / 80.0), is_auto=True)
-                for sl, st, sr, sb, de in filtered
+                _make_bounds(c.sl, c.st, c.sr, c.sb, w, h, conf=min(1.0, max(0.3, c.plot_score)), is_auto=True)
+                for c in resolved
             ]
             return _sort_reading_order(bounds_list)
 
     # ------------------------------------------------------------------
     # Pass C: Frameless Distinct-Background Subplots (Seaborn darkgrid / FacetGrid)
     # ------------------------------------------------------------------
+    b_lab = np.array(bg_lab, dtype=np.float32)
     border_pixels = np.concatenate(
         [
             lab_img[: max(4, h // 30), :].reshape(-1, 3),
@@ -463,7 +841,7 @@ def detect_all_plot_bounds(
             if facet_bounds:
                 return _sort_reading_order(facet_bounds)
 
-    # Fallback: single safe padded interior box
+    # Fallback: safe padded interior box
     pad_l = int(0.10 * w)
     pad_r = int(0.94 * w)
     pad_t = int(0.08 * h)
@@ -505,7 +883,6 @@ def _build_axis_and_tick_mask(
     mask[max(0, st - 2) : min(h, sb + 3), _clamp_slice(sl, 2, w)] = True
     mask[max(0, st - 2) : min(h, sb + 3), _clamp_slice(sr, 2, w)] = True
 
-    # Detect inward tick stubs strictly inside this subplot's ROI (fast on multi-subplot pages!)
     x0, x1 = bounds.x_min, bounds.x_max
     y0, y1 = bounds.y_min, bounds.y_max
     pw, ph = x1 - x0, y1 - y0
@@ -636,7 +1013,6 @@ def _detect_framed_legend_boxes(
     b_lab = np.array(bg_lab, dtype=np.float32)
     de_bg = np.sqrt(np.sum((roi_lab - b_lab) ** 2, axis=-1))
     chroma = np.hypot(roi_lab[..., 1], roi_lab[..., 2])
-
     border_fg = (de_bg >= 7.5) & (chroma <= 18.0) & (~axis_mask[y0:y1, x0:x1])
 
     min_bw = max(28, int(0.06 * pw))
@@ -974,21 +1350,35 @@ def analyze_single_subplot(
     bounds: PlotBounds,
     name: str,
     subplot_id: str | None = None,
+    rgb_img: np.ndarray | None = None,
+    bg_rgb: tuple[int, int, int] = (255, 255, 255),
 ) -> SubplotContext:
-    """Run independent structural analysis (ticks, gridlines, legend rejection, snapped axes) for one subplot."""
-    axis_mask = _build_axis_and_tick_mask(lab_img, bg_lab, bounds)
-    grid_mask = _detect_gridlines(lab_img, bg_lab, bounds, axis_mask)
-    framed_boxes = _detect_framed_legend_boxes(lab_img, bg_lab, bounds, axis_mask)
-    frameless_boxes, text_mask = _detect_frameless_legends_and_text(
-        lab_img, bg_lab, bounds, axis_mask, grid_mask, framed_boxes
+    """Run independent local-background structural analysis for one subplot."""
+    loc_rgb, loc_lab = _estimate_roi_background(
+        rgb_img,
+        lab_img,
+        bounds.x_min,
+        bounds.y_min,
+        bounds.x_max,
+        bounds.y_max,
+        bg_rgb,
+        bg_lab,
     )
-    cal = snap_calibration_to_bounds(bounds) if bounds.is_auto else snap_calibration_to_bounds(bounds)
+    axis_mask = _build_axis_and_tick_mask(lab_img, loc_lab, bounds)
+    grid_mask = _detect_gridlines(lab_img, loc_lab, bounds, axis_mask)
+    framed_boxes = _detect_framed_legend_boxes(lab_img, loc_lab, bounds, axis_mask)
+    frameless_boxes, text_mask = _detect_frameless_legends_and_text(
+        lab_img, loc_lab, bounds, axis_mask, grid_mask, framed_boxes
+    )
+    cal = snap_calibration_to_bounds(bounds)
     return SubplotContext(
         id=subplot_id or uuid.uuid4().hex[:8],
         name=name,
         bounds=bounds,
         calibration=cal,
         exclusions=framed_boxes + frameless_boxes,
+        bg_rgb=loc_rgb,
+        bg_lab=loc_lab,
         axis_mask=axis_mask,
         grid_mask=grid_mask,
         text_mask=text_mask,
@@ -996,17 +1386,24 @@ def analyze_single_subplot(
 
 
 def analyze_page_subplots(rgb_img: np.ndarray, lab_img: np.ndarray | None = None) -> PageAnalysis:
-    """Detect and analyze ALL subplots on a single- or multi-panel figure page."""
+    """Detect and analyze ALL genuine plots/subplots on any image, PDF page, or full desktop screenshot."""
     h, w = rgb_img.shape[:2]
     if lab_img is None:
         lab_img = rgb_to_lab(rgb_img)
 
     bg_rgb, bg_lab = estimate_background_rgb(rgb_img)
-    all_bounds = detect_all_plot_bounds(lab_img, bg_lab)
+    all_bounds = detect_all_plot_bounds(lab_img, bg_lab, rgb_img=rgb_img, bg_rgb=bg_rgb)
 
     subplots: list[SubplotContext] = []
     for idx, b in enumerate(all_bounds, start=1):
-        sp = analyze_single_subplot(lab_img, bg_lab, b, name=f"Plot {idx}")
+        sp = analyze_single_subplot(
+            lab_img,
+            bg_lab,
+            b,
+            name=f"Plot {idx}",
+            rgb_img=rgb_img,
+            bg_rgb=bg_rgb,
+        )
         subplots.append(sp)
 
     return PageAnalysis(

@@ -2,13 +2,15 @@
 
 Standalone, zero-dependency Windows precision plot digitizer designed as a faster, smarter alternative to WebPlotDigitizer.
 
-## Highlights (v0.2.0)
+## Highlights (v0.3.0)
 
 - **Zero-dependency standalone `.exe`:** Double-click `dotstealer.exe` on Windows — no Python, browser, or external runtime required.
+- **Window-Agnostic Full-Screenshot Plot Localization:** Paste an uncropped full Windows desktop, browser, or PDF viewer screenshot (`Ctrl+V`). Theme-invariant directional ridge detection, per-subplot local background estimation, and scientific plot-likeness scoring automatically ignore taskbars, browser chrome, sidebars, paragraphs, LaTeX tables, and photographs—selecting only the real plot(s), even on dark desktops or dark-theme plots inside white webpages.
 - **Automatic Multi-Subplot Detection (1 to 8+ Subplots per Page):**
   - Automatically detects single full-page plots as well as multi-panel scientific pages (e.g., `2×4`, `4×2`, `2×2`, `3×3`, closed boxes, open L-axes, and zero-spacing `wspace=0` / `hspace=0` shared-spine grids).
-  - Each subplot maintains its **own independent axis calibration (`X1, X2, Y1, Y2`, `Log10`), legend/text exclusion masks, gridline suppression, and extracted series**.
+  - Each subplot maintains its **own independent local background, axis calibration (`X1, X2, Y1, Y2`, `Log10`), legend/text exclusion masks, gridline suppression, and extracted series**.
   - Click any subplot badge (`P1..P8`) to switch, double-click (or press `FOCUS`) to zoom directly onto that panel, run **AUTO ALL** to extract curves across all subplots at once, or copy shared axis ranges across all panels.
+- **High-Visibility Dot Rendering:** Choose between **White (Black Border)** and **Transparent (Black Border)** sharp square dots so extracted points stand out unmistakably on any curve color.
 - **3-Layer Legend & Text Rejection:**
   1. Detects framed legend boxes (both black and light-gray Matplotlib `fancybox` borders) inside every subplot.
   2. Detects frameless legends (`frameon=False`) and internal text annotations via glyph-line clustering + isolated swatch capture.
