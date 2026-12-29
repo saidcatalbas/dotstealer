@@ -49,6 +49,8 @@ ToolMode = Literal[
     "pan",
 ]
 
+DotStyle = Literal["white", "transparent"]
+
 
 class PlotCanvasWidget(QWidget):
     """Interactive multi-subplot scientific drafting viewport."""
@@ -89,6 +91,7 @@ class PlotCanvasWidget(QWidget):
         self._active_transform: CalibrationTransform | None = None
 
         self._tool: ToolMode = "trace"
+        self._dot_style: DotStyle = "white"
         self._show_plot_box: bool = True
         self._show_exclusions: bool = True
 
@@ -178,6 +181,10 @@ class PlotCanvasWidget(QWidget):
     def set_overlay_flags(self, show_box: bool, show_exclusions: bool) -> None:
         self._show_plot_box = show_box
         self._show_exclusions = show_exclusions
+        self.update()
+
+    def set_dot_style(self, style: DotStyle) -> None:
+        self._dot_style = style
         self.update()
 
     def zoom_level(self) -> float:
@@ -844,21 +851,25 @@ class PlotCanvasWidget(QWidget):
                 for i in range(len(wpts) - 1):
                     if abs(s.points[i + 1].px_x - s.points[i].px_x) <= 55.0:
                         segs.append((wpts[i], wpts[i + 1]))
-                if is_active:
-                    p.setPen(QPen(QColor(255, 255, 255, 175), 3.0))
-                    for a, b in segs:
-                        p.drawLine(a, b)
-                p.setPen(QPen(stroke_col, 1.8 if is_active else 1.1))
+                line_col = QColor(stroke_col)
+                line_col.setAlpha(155 if is_active else 95)
+                p.setPen(QPen(line_col, 1.3 if is_active else 1.0))
                 for a, b in segs:
                     p.drawLine(a, b)
 
-            half = 3.0 if is_active else (2.1 if subplot_active else 1.7)
+            # High-visibility sharp square dots: White or Transparent fill + crisp thin black border
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            half = 3.2 if is_active else (2.5 if subplot_active else 2.0)
+            border_pen = QPen(QColor("#000000"), 1.2 if is_active else 1.0)
+            fill_brush = QColor("#FFFFFF") if self._dot_style == "white" else Qt.BrushStyle.NoBrush
+            p.setPen(border_pen)
+            p.setBrush(fill_brush)
+
             step = 1 if subplot_active else max(1, len(wpts) // 35)
             for wp in wpts[::step]:
                 r = QRectF(wp.x() - half, wp.y() - half, 2 * half, 2 * half)
-                p.setPen(QPen(QColor("#FFFFFF") if lum < 110 else QColor(Palette.INK), 0.9))
-                p.setBrush(stroke_col if is_active else QColor(Palette.ALABASTER))
                 p.drawRect(r)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
     def _paint_calibration_pins(self, p: QPainter, sp: SubplotContext) -> None:
         cal = sp.calibration

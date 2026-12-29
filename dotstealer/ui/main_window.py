@@ -600,6 +600,14 @@ class MainWindow(QMainWindow):
         gap_row.addWidget(self.lbl_gap_val)
         grid.addLayout(gap_row, 4, 1)
 
+        self.lbl_dot_style = self._mono_label("DOT STYLE")
+        grid.addWidget(self.lbl_dot_style, 5, 0)
+        self.combo_dot_style = QComboBox()
+        self.combo_dot_style.addItem("White (Black Border)", "white")
+        self.combo_dot_style.addItem("Transparent (Black Border)", "transparent")
+        self.combo_dot_style.currentIndexChanged.connect(self._on_dot_style_changed)
+        grid.addWidget(self.combo_dot_style, 5, 1)
+
         lay.addLayout(grid)
 
         self.chk_smooth = QCheckBox()
@@ -929,6 +937,7 @@ class MainWindow(QMainWindow):
         self.lbl_pts.setText(tr(L, "lbl_points"))
         self.lbl_de.setText(tr(L, "lbl_color_de"))
         self.lbl_gap.setText(tr(L, "lbl_gap_bridge"))
+        self.lbl_dot_style.setText(tr(L, "lbl_dot_style"))
 
         self._syncing_ui = True
         try:
@@ -937,6 +946,8 @@ class MainWindow(QMainWindow):
             self.combo_sampling.setItemText(0, tr(L, "opt_adaptive"))
             self.combo_sampling.setItemText(1, tr(L, "opt_uniform_x"))
             self.combo_sampling.setItemText(2, tr(L, "opt_raw"))
+            self.combo_dot_style.setItemText(0, tr(L, "opt_dot_white"))
+            self.combo_dot_style.setItemText(1, tr(L, "opt_dot_transparent"))
         finally:
             self._syncing_ui = False
 
@@ -1749,6 +1760,12 @@ class MainWindow(QMainWindow):
     def _on_gap_changed(self, val: int) -> None:
         self._params.max_gap_px = int(val)
         self.lbl_gap_val.setText(f"{val}px")
+
+    def _on_dot_style_changed(self) -> None:
+        if self._syncing_ui:
+            return
+        style = self.combo_dot_style.currentData() or "white"
+        self.canvas.set_dot_style(style)
 
     def _on_overlay_toggle(self) -> None:
         self._params.use_auto_exclusions = self.chk_auto_excl.isChecked()
