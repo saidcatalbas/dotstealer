@@ -1,15 +1,16 @@
-"""Data models for dotstealer projects, calibration, masks, and digitized series."""
+"""Data models for dotstealer projects, multi-subplot contexts, calibration, masks, and series."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Literal
+import uuid
 import numpy as np
 
 
 @dataclass
 class PlotBounds:
-    """Pixel bounding box of the detected or user-adjusted plot interior.
+    """Pixel bounding box of a detected or user-adjusted plot interior.
 
     `spine_*` store the exact pixel coordinates of the axis spines (for magnetic
     calibration snapping), whereas `x_min..y_max` are inset slightly inside the
@@ -37,6 +38,12 @@ class PlotBounds:
 
     def contains(self, x: float, y: float) -> bool:
         return self.x_min <= x <= self.x_max and self.y_min <= y <= self.y_max
+
+    def contains_spine_box(self, x: float, y: float, pad: float = 4.0) -> bool:
+        return (
+            (self.spine_left - pad) <= x <= (self.spine_right + pad)
+            and (self.spine_top - pad) <= y <= (self.spine_bottom + pad)
+        )
 
     def to_dict(self) -> dict:
         return {
@@ -98,7 +105,7 @@ class ExclusionBox:
 
 @dataclass
 class PlotAnalysis:
-    """Full structural analysis of a plot image."""
+    """Structural analysis of a single plot / subplot on the image."""
 
     image_width: int
     image_height: int
@@ -265,3 +272,94 @@ class CurveSeries:
             kind=d.get("kind", "curve"),
             seed_px=tuple(d["seed_px"]) if d.get("seed_px") else None,
         )
+
+
+@dataclass
+class SubplotContext:
+    """Independent subplot panel on a single- or multi-panel figure page.
+
+    Each subplot owns its own detected frame, calibration axes, auto-detected
+    legend/text exclusions, gridline mask, and digitized curve series.
+    """
+
+    id: str
+    name: str
+    bounds: PlotBounds
+    calibration: AxisCalibration = field(default_factory=AxisCalibration)
+    exclusions: list[ExclusionBox] = field(default_factory=list)
+    series: list[CurveSeries] = field(default_factory=list)
+    active_series_id: str | None = None
+    series_counter: int = 0
+    axis_mask: np.ndarray | None = None
+    grid_mask: np.ndarray | None = None
+    text_mask: np.ndarray | None = None
+
+    def to_plot_analysis(
+        self,
+        image_width: int,
+        image_height: int,
+        bg_rgb: tuple[int, int, int],
+        bg_lab: tuple[float, float, float],
+    ) -> PlotAnalysis:
+        return PlotAnalysis(
+            image_width=image_width,
+            image_height=image_height,
+            bg_rgb=bg_rgb,
+            bg_lab=bg_lab,
+            bounds=self.bounds,
+            exclusions=self.exclusions,
+            axis_mask=self.axis_mask,
+            grid_mask=self.grid_mask,
+            text_mask=self.text_mask,
+        )
+
+    def get_active_series(self) -> CurveSeries | None:
+        for s in self.series:
+            if s.id == self.active_series_id:
+                return s
+        return None
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "bounds": self.bounds.to_dict(),
+            "calibration": self.calibration.to_dict(),
+            "exclusions": [e.to_dict() for e in self.exclusions],
+            "series": [s.to_dict() for s in self.series],
+            "active_series_id": self.active_series_id,
+            "series_counter": int(self.series_counter),
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "SubplotContext":
+        series = [CurveSeries.from_dict(s) for s in d.get("series", [])]
+        return cls(
+            id=str(d.get("id") or uuid.uuid4().hex[:8]),
+            name=str(d.get("name", "Plot 1")),
+            bounds=PlotBounds.from_dict(d["bounds"]),
+            calibration=AxisCalibration.from_dict(d.get("calibration", {})),
+            exclusions=[ExclusionBox.from_dict(e) for e in d.get("exclusions", [])],
+            series=series,
+            active_series_id=d.get("active_series_id") or (series[0].id if series else None),
+            series_counter=int(d.get("series_counter", len(series))),
+        )
+
+
+@dataclass
+class PageAnalysis:
+    """Full multi-subplot analysis of an entire figure page."""
+
+    image_width: int
+    image_height: int
+    bg_rgb: tuple[int, int, int]
+    bg_lab: tuple[float, float, float]
+    subplots: list[SubplotContext] = field(default_factory=list)
+
+    def find_subplot_at(self, px_x: float, px_y: float, pad: float = 4.0) -> SubplotContext | None:
+        # Prefer tightest containing subplot if any overlap exists
+        hits = [sp for sp in self.subplots if sp.bounds.contains_spine_box(px_x, px_y, pad=pad)]
+        if not hits:
+            return None
+        hits.sort(key=lambda sp: sp.bounds.width * sp.bounds.height)
+        return hits[0]

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dotstealer"
-version = "0.1.0"
+version = "0.2.0"
 description = "Standalone precision plot digitizer with automatic plot-box detection, legend rejection, and direct curve tracing."
 readme = "README.md"
 requires-python = ">=3.11"

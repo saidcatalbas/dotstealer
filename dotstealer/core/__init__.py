@@ -1,12 +1,14 @@
-"""Core scientific plot analysis, calibration, curve tracing, and export."""
+"""Core scientific plot analysis, multi-subplot detection, calibration, curve tracing, and export."""
 
 from .models import (
     AxisCalibration,
     CurveSeries,
     DataPoint,
     ExclusionBox,
+    PageAnalysis,
     PlotAnalysis,
     PlotBounds,
+    SubplotContext,
     TraceParams,
 )
 
@@ -15,7 +17,9 @@ __all__ = [
     "CurveSeries",
     "DataPoint",
     "ExclusionBox",
+    "PageAnalysis",
     "PlotAnalysis",
     "PlotBounds",
+    "SubplotContext",
     "TraceParams",
 ]

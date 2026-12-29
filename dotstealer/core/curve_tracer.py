@@ -902,3 +902,99 @@ def detect_markers_from_seed(
         raw_points=centers,
         sampled_points=sampled,
     )
+
+
+def trace_curve_in_box(
+    rgb_img: np.ndarray,
+    box_x0: int,
+    box_y0: int,
+    box_x1: int,
+    box_y1: int,
+    analysis: PlotAnalysis,
+    params: TraceParams | None = None,
+    lab_img: np.ndarray | None = None,
+) -> TraceResult | None:
+    """Trace the dominant curve strictly inside a user-drawn ROI box.
+
+    Ideal for noisy scanned plots or isolating one specific segment without touching
+    surrounding curves or annotations.
+    """
+    if params is None:
+        params = TraceParams()
+    if lab_img is None:
+        lab_img = rgb_to_lab(rgb_img)
+
+    h, w = rgb_img.shape[:2]
+    b = analysis.bounds
+    rx0 = max(b.x_min, min(w - 1, min(box_x0, box_x1)))
+    rx1 = min(b.x_max, max(rx0 + 2, max(box_x0, box_x1)))
+    ry0 = max(b.y_min, min(h - 1, min(box_y0, box_y1)))
+    ry1 = min(b.y_max, max(ry0 + 2, max(box_y0, box_y1)))
+    if (rx1 - rx0) < 6 or (ry1 - ry0) < 6:
+        return None
+
+    roi_lab = lab_img[ry0:ry1, rx0:rx1]
+    roi_rgb = rgb_img[ry0:ry1, rx0:rx1]
+    b_lab = np.array(analysis.bg_lab, dtype=np.float32)
+    de_bg = np.sqrt(np.sum((roi_lab - b_lab) ** 2, axis=-1))
+
+    excl_mask = analysis.build_exclusion_mask(include_auto=params.use_auto_exclusions)
+    valid = ~excl_mask[ry0:ry1, rx0:rx1]
+    if analysis.axis_mask is not None:
+        valid &= ~analysis.axis_mask[ry0:ry1, rx0:rx1]
+    if params.suppress_gridlines and analysis.grid_mask is not None:
+        valid &= ~analysis.grid_mask[ry0:ry1, rx0:rx1]
+
+    local_max = ndimage.maximum_filter(de_bg, size=3)
+    fg = valid & (de_bg >= 18.0) & (de_bg >= 0.78 * local_max)
+    if not np.any(fg):
+        fg = valid & (de_bg >= 14.0)
+    if not np.any(fg):
+        return None
+
+    # Pick dominant core color inside the drawn ROI box
+    c_lab = roi_lab[fg]
+    c_rgb = roi_rgb[fg]
+    q = np.round(c_lab / 10.0).astype(np.int32)
+    keys = (q[:, 0] + 100) * 10000 + (q[:, 1] + 100) * 100 + (q[:, 2] + 100)
+    uniq, counts = np.unique(keys, return_counts=True)
+    dom_key = uniq[int(np.argmax(counts))]
+    dom_mask = keys == dom_key
+    med_lab = np.median(c_lab[dom_mask], axis=0)
+    med_rgb = np.median(c_rgb[dom_mask], axis=0)
+    color_lab = (float(med_lab[0]), float(med_lab[1]), float(med_lab[2]))
+    color_rgb = (int(round(med_rgb[0])), int(round(med_rgb[1])), int(round(med_rgb[2])))
+
+    score_roi = compute_curve_score_map(roi_lab, color_lab, analysis.bg_lab, tolerance=params.color_tolerance)
+    score_roi[~valid] = 0.0
+
+    ys, xs = np.nonzero(score_roi >= 0.34)
+    if xs.size < 4:
+        return None
+    med_x = float(np.median(xs))
+    best_i = int(np.argmax(score_roi[ys, xs] - 0.005 * np.abs(xs - med_x)))
+    srx, sry = int(xs[best_i]), int(ys[best_i])
+
+    if params.mode == "parametric":
+        roi_pts = _trace_parametric(score_roi, srx, sry, max_gap_px=params.max_gap_px)
+    else:
+        roi_pts = _trace_single_valued(
+            score_roi,
+            srx,
+            sry,
+            max_gap_px=params.max_gap_px,
+            smooth_centerline=params.smooth_centerline,
+            excl_roi=excl_mask[ry0:ry1, rx0:rx1],
+        )
+    if len(roi_pts) < 3:
+        return None
+
+    raw_pts = [(float(px + rx0), float(py + ry0)) for px, py in roi_pts]
+    sampled = resample_raw_points(raw_pts, sampling_mode=params.sampling_mode, target_points=params.target_points)
+    return TraceResult(
+        color_rgb=color_rgb,
+        color_lab=color_lab,
+        seed_px=(float(srx + rx0), float(sry + ry0)),
+        raw_points=raw_pts,
+        sampled_points=sampled,
+    )

@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLay
 from ..core.calibration import CalibrationTransform
 from ..core.exporter import series_calibrated_xy
 from ..core.models import CurveSeries
+from .i18n import LangCode, tr
 from .theme import Palette, mono_font
 
 
@@ -20,7 +21,7 @@ class SectionHeader(QWidget):
     def __init__(self, title: str, right_text: str = "", parent: QWidget | None = None) -> None:
         super().__init__(parent)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 8, 0, 4)
+        layout.setContentsMargins(0, 7, 0, 3)
         layout.setSpacing(3)
 
         row = QHBoxLayout()
@@ -43,6 +44,9 @@ class SectionHeader(QWidget):
         layout.addLayout(row)
         layout.addWidget(rule)
 
+    def set_title(self, title: str) -> None:
+        self.lbl_title.setText(title.upper())
+
     def set_right_text(self, text: str, color: str | None = None) -> None:
         self.lbl_right.setText(text)
         if color:
@@ -50,7 +54,7 @@ class SectionHeader(QWidget):
 
 
 class LoupeCanvas(QWidget):
-    """Sharp 128x128 1:1 pixel magnifier centered on the current image cursor."""
+    """Sharp 124x124 1:1 pixel magnifier centered on the current image cursor."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -59,7 +63,12 @@ class LoupeCanvas(QWidget):
         self._cx: float = 0.0
         self._cy: float = 0.0
         self._has_pos: bool = False
-        self._patch_radius: int = 8  # 17x17 pixel grid zoomed crisply
+        self._patch_radius: int = 8
+        self._idle_text: str = "10x LOUPE"
+
+    def set_idle_text(self, text: str) -> None:
+        self._idle_text = text
+        self.update()
 
     def set_image(self, rgb: np.ndarray | None) -> None:
         self._rgb = rgb
@@ -103,7 +112,6 @@ class LoupeCanvas(QWidget):
             qimg = QImage(patch.data, grid_n, grid_n, grid_n * 3, QImage.Format.Format_RGB888)
             p.drawImage(QRectF(1, 1, w - 2, h - 2), qimg)
 
-            # Subtle pixel grid lines
             cell = (w - 2) / grid_n
             p.setPen(QPen(QColor(0, 0, 0, 38), 1))
             for i in range(1, grid_n):
@@ -111,7 +119,6 @@ class LoupeCanvas(QWidget):
                 p.drawLine(pos, 1, pos, h - 2)
                 p.drawLine(1, pos, w - 2, pos)
 
-            # Highlight center pixel box + vermilion crosshair
             mid_x = 1 + r * cell
             mid_y = 1 + r * cell
             p.setPen(QPen(QColor(Palette.VERMILION), 1))
@@ -123,15 +130,13 @@ class LoupeCanvas(QWidget):
             p.drawLine(QPointF(1, cy_px), QPointF(mid_x - 1, cy_px))
             p.drawLine(QPointF(mid_x + cell + 1, cy_px), QPointF(w - 2, cy_px))
         else:
-            # Idle reticle
             p.setPen(QPen(QColor("#3A3A36"), 1))
             p.drawLine(w // 2, 10, w // 2, h - 10)
             p.drawLine(10, h // 2, w - 10, h // 2)
             p.setPen(QColor(Palette.MUTED))
             p.setFont(mono_font(8))
-            p.drawText(QRectF(0, h - 22, w, 16), Qt.AlignmentFlag.AlignCenter, "10x LOUPE")
+            p.drawText(QRectF(0, h - 22, w, 16), Qt.AlignmentFlag.AlignCenter, self._idle_text)
 
-        # Razor-sharp 1px border
         p.setPen(QPen(QColor(Palette.RULE_STRONG), 1))
         p.drawRect(0, 0, w - 1, h - 1)
         p.end()
@@ -143,6 +148,8 @@ class PrecisionLoupePanel(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("LoupePanel")
+        self._lang: LangCode = "en"
+
         layout = QHBoxLayout(self)
         layout.setContentsMargins(10, 10, 10, 10)
         layout.setSpacing(10)
@@ -154,10 +161,10 @@ class PrecisionLoupePanel(QFrame):
         info.setContentsMargins(0, 0, 0, 0)
         info.setSpacing(4)
 
-        lbl_head = QLabel("LIVE RETICLE")
-        lbl_head.setFont(mono_font(8, bold=True))
-        lbl_head.setStyleSheet(f"color: {Palette.SLATE}; letter-spacing: 1px;")
-        info.addWidget(lbl_head)
+        self.lbl_head = QLabel("LIVE RETICLE")
+        self.lbl_head.setFont(mono_font(8, bold=True))
+        self.lbl_head.setStyleSheet(f"color: {Palette.SLATE}; letter-spacing: 1px;")
+        info.addWidget(self.lbl_head)
 
         self.lbl_px = QLabel("PX   — , —")
         self.lbl_px.setFont(mono_font(9))
@@ -195,6 +202,11 @@ class PrecisionLoupePanel(QFrame):
         info.addStretch(1)
         layout.addLayout(info, 1)
 
+    def set_language(self, lang: LangCode) -> None:
+        self._lang = lang
+        self.lbl_head.setText(tr(lang, "loupe_head"))
+        self.loupe.set_idle_text(tr(lang, "loupe_idle"))
+
     def set_image(self, rgb: np.ndarray | None) -> None:
         self.loupe.set_image(rgb)
         if rgb is None:
@@ -219,8 +231,9 @@ class PrecisionLoupePanel(QFrame):
             self.lbl_dx.setText(f"X  {data_xy[0]: .6g}")
             self.lbl_dy.setText(f"Y  {data_xy[1]: .6g}")
         else:
-            self.lbl_dx.setText("X   (uncalibrated)")
-            self.lbl_dy.setText("Y   (uncalibrated)")
+            uncal = tr(self._lang, "loupe_uncal")
+            self.lbl_dx.setText(f"X   {uncal}")
+            self.lbl_dy.setText(f"Y   {uncal}")
         if rgb_pixel is not None:
             r, g, b = rgb_pixel
             hx = f"#{r:02X}{g:02X}{b:02X}"
@@ -233,12 +246,17 @@ class MiniPlotPreview(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setMinimumHeight(148)
-        self.setMaximumHeight(168)
+        self.setMinimumHeight(144)
+        self.setMaximumHeight(164)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._series: list[CurveSeries] = []
         self._transform: CalibrationTransform | None = None
         self._active_id: str | None = None
+        self._empty_text: str = "NO EXTRACTED DATA"
+
+    def set_empty_text(self, text: str) -> None:
+        self._empty_text = text
+        self.update()
 
     def set_data(
         self,
@@ -264,7 +282,6 @@ class MiniPlotPreview(QWidget):
         pw = max(10, w - pad_l - pad_r)
         ph = max(10, h - pad_t - pad_b)
 
-        # Collect visible calibrated points
         x_log = bool(self._transform and self._transform.is_valid and self._transform.cal.x_log)
         y_log = bool(self._transform and self._transform.is_valid and self._transform.cal.y_log)
         calibrated = bool(self._transform and self._transform.is_valid)
@@ -295,14 +312,13 @@ class MiniPlotPreview(QWidget):
             if pts_mapped:
                 plottable.append((s, np.asarray(pts_mapped, dtype=np.float64)))
 
-        # Draw crisp black technical axes
         p.setPen(QPen(QColor(Palette.INK), 1))
         p.drawRect(pad_l, pad_t, pw, ph)
 
         if not plottable:
             p.setPen(QColor(Palette.MUTED))
             p.setFont(mono_font(8))
-            p.drawText(QRectF(pad_l, pad_t, pw, ph), Qt.AlignmentFlag.AlignCenter, "NO EXTRACTED DATA")
+            p.drawText(QRectF(pad_l, pad_t, pw, ph), Qt.AlignmentFlag.AlignCenter, self._empty_text)
             p.end()
             return
 
@@ -322,7 +338,6 @@ class MiniPlotPreview(QWidget):
         ymin -= dy
         ymax += dy
 
-        # Subtle inward ticks
         p.setPen(QPen(QColor(Palette.INK), 1))
         for t in (0.0, 0.5, 1.0):
             tx = pad_l + t * pw
@@ -330,12 +345,10 @@ class MiniPlotPreview(QWidget):
             p.drawLine(QPointF(tx, pad_t + ph), QPointF(tx, pad_t + ph - 4))
             p.drawLine(QPointF(pad_l, ty), QPointF(pad_l + 4, ty))
 
-        # Subtle hairline mid-grid
         p.setPen(QPen(QColor(Palette.LINEN), 1))
         p.drawLine(QPointF(pad_l + 0.5 * pw, pad_t + 1), QPointF(pad_l + 0.5 * pw, pad_t + ph - 1))
         p.drawLine(QPointF(pad_l + 1, pad_t + 0.5 * ph), QPointF(pad_l + pw - 1, pad_t + 0.5 * ph))
 
-        # Axis min/max mono labels
         p.setPen(QColor(Palette.SLATE))
         p.setFont(mono_font(7))
         disp_xmin = 10 ** xmin if x_log else xmin
@@ -351,13 +364,11 @@ class MiniPlotPreview(QWidget):
             p.setPen(QColor(Palette.AMBER))
             p.drawText(QRectF(pad_l, pad_t + 2, pw - 4, 12), Qt.AlignmentFlag.AlignRight, "PX SPACE")
 
-        # Draw each series
         for s, arr in plottable:
             col = QColor(*s.color_rgb)
             is_active = s.id == self._active_id
             width = 1.8 if is_active else 1.2
-            pen = QPen(col, width)
-            p.setPen(pen)
+            p.setPen(QPen(col, width))
 
             pts_q = [
                 QPointF(
@@ -370,7 +381,6 @@ class MiniPlotPreview(QWidget):
                 for i in range(len(pts_q) - 1):
                     p.drawLine(pts_q[i], pts_q[i + 1])
 
-            # Crisp square markers
             p.setBrush(col if is_active else Qt.BrushStyle.NoBrush)
             step = max(1, len(pts_q) // 40) if s.kind != "scatter" else 1
             for pt in pts_q[::step]:

@@ -2,37 +2,41 @@
 
 Standalone, zero-dependency Windows precision plot digitizer designed as a faster, smarter alternative to WebPlotDigitizer.
 
-## Why dotstealer
-
-Traditional plot digitizers spray points blindly across every matching pixel — hitting legends, axis labels, titles, and borders unless you manually paint exclusion masks every time. **dotstealer** automates plot structure understanding before you even click:
+## Highlights (v0.2.0)
 
 - **Zero-dependency standalone `.exe`:** Double-click `dotstealer.exe` on Windows — no Python, browser, or external runtime required.
-- **Automatic Plot-Box Detection:** Automatically locates closed-box or open L-frame axis spines, suppresses interior gridlines, and magnetically snaps `X1, X2, Y1, Y2` calibration pins.
+- **Automatic Multi-Subplot Detection (1 to 8+ Subplots per Page):**
+  - Automatically detects single full-page plots as well as multi-panel scientific pages (e.g., `2×4`, `4×2`, `2×2`, `3×3`, closed boxes, open L-axes, and zero-spacing `wspace=0` / `hspace=0` shared-spine grids).
+  - Each subplot maintains its **own independent axis calibration (`X1, X2, Y1, Y2`, `Log10`), legend/text exclusion masks, gridline suppression, and extracted series**.
+  - Click any subplot badge (`P1..P8`) to switch, double-click (or press `FOCUS`) to zoom directly onto that panel, run **AUTO ALL** to extract curves across all subplots at once, or copy shared axis ranges across all panels.
 - **3-Layer Legend & Text Rejection:**
-  1. Detects framed legend boxes (both crisp black and light-gray Matplotlib `fancybox` borders).
+  1. Detects framed legend boxes (both black and light-gray Matplotlib `fancybox` borders) inside every subplot.
   2. Detects frameless legends (`frameon=False`) and internal text annotations via glyph-line clustering + isolated swatch capture.
   3. Direct 1-click curve tracing is topologically anchored to the clicked curve and coasts cleanly behind occluded legend boxes without placing dots inside them.
-- **1-Click Direct Curve Tracing & Auto-Detect All:**
-  - Click once directly on any solid, dashed, dotted, crossing, or monochrome black curve to extract its sub-pixel centerline via CIELAB anti-aliasing line projection and momentum-guided gap bridging.
-  - Or run **Auto-Detect Curves** to discover every distinct data curve in the plot automatically.
-- **Scatter Marker Mode & Parametric Loop Mode:** Supports discrete marker centroid extraction and multi-valued curves / hysteresis loops.
-- **Full 2D Affine + Log10 Calibration:** Handles linear axes, `Log10` axes independently on X and Y, and rotated/skewed scanned figures.
-- **Fast Lab Workflow:** Paste screenshots directly (`Ctrl+V`), inspect pixels in a live 10× reticle loupe, verify extracted curves in the live preview chart, and export via one-click **Copy TSV** (Excel/Origin), **CSV**, **Aligned Common-X CSV**, **JSON**, or **Python/NumPy** snippet.
+- **11 Precision Drafting Tools:**
+  - `TRACE [T]`, `AXES [A]`, `DOTS [S]` (scatter markers), `BOX [C]` (drag-ROI local curve trace), `POINT [P]` (manual edit), `MASK [E]` (exclusion boxes), `ERASE [X]` (square point brush), `PLOTS [B]` (select/draw/delete custom subplots), `RULER [M]` (calibrated `ΔX`, `ΔY`, slope & distance caliper), `ZOOM [Z]` (drag zoom box), `PAN [H]`.
+- **Workspace Controls & Bilingual UI:**
+  - Full `UNDO` / `REDO` history, **`CLEAR`** (resets curves/edits while keeping the image), and **`CLEAR ALL`** (full workspace reset).
+  - Live **English (default) / Turkish** UI toggle (`EN` / `TR`) and an **Info** dialog.
+- **Fast Lab Exports:** Copy TSV (`Ctrl+Shift+C`), Active-Subplot CSV / Aligned Common-X CSV / JSON / Python-NumPy, **All-Subplots Batch CSV & JSON**, and `.dotstealer.json` v2 project save/load.
 
 ## Keyboard Shortcuts
 
 | Key | Action |
 |---|---|
-| `Ctrl+O` | Open plot image or `.dotstealer.json` project |
-| `Ctrl+V` | Paste screenshot directly from clipboard |
-| `T` | Direct 1-Click Curve Trace (`Shift+Click` appends to active series) |
+| `Ctrl+O` / `Ctrl+V` | Open image/project / Paste screenshot from clipboard |
+| `T` | Direct 1-Click Curve Trace (`Shift+Click` appends; auto-switches subplot) |
 | `A` | Calibrate Axes (`Alt+Drag` disables magnetic spine snap) |
 | `S` | Scatter Marker Detector |
-| `P` | Manual Point Edit (click to add, drag to move, right-click to delete) |
-| `E` | Draw Manual Exclusion Box (right-click any box to remove) |
+| `C` | Box ROI Curve Trace (drag box around specific segment) |
+| `P` | Manual Point Edit (click add, drag move, right-click delete) |
+| `E` | Manual Exclusion Mask (right-click any box to remove) |
 | `X` | Square Point Eraser |
+| `B` | Subplot Region Tool (click select, drag add, right-click remove) |
+| `M` | Precision Caliper (`ΔX`, `ΔY`, slope & distance) |
+| `Z` | Drag-to-Zoom Box (double-click resets to Fit) |
 | `H` / `Space+Drag` | Pan viewport |
-| `0` / `1` | Fit to view / 100% actual pixels |
+| `0` / `1` | Fit page / 100% actual pixels |
 | `Ctrl+Z` / `Ctrl+Y` | Undo / Redo |
 | `Ctrl+Shift+C` | Copy TSV to clipboard |
 
@@ -44,10 +48,7 @@ py -3.14 -m venv .venv
 .\scripts\build_exe.ps1
 ```
 
-The standalone executable is written to `dist\dotstealer.exe`.
+## Contact & Usage
 
-## Run Tests
-
-```powershell
-.\.venv\Scripts\python.exe -m pytest -v
-```
+- **Contact:** `saidcatalbas@gmail.com`
+- **Usage:** Developed for personal, academic, and scientific use. No copyright claimed — free to use, modify, and share without restriction.

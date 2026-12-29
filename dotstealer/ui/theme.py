@@ -196,6 +196,12 @@ def build_stylesheet(sans: str = FONT_SANS, mono: str = FONT_MONO) -> str:
         letter-spacing: 0.4px;
     }}
 
+    QPushButton[topbar="true"] {{
+        padding: 4px 7px;
+        font-size: 10px;
+        letter-spacing: 0.3px;
+    }}
+
     QPushButton[subtle="true"] {{
         background-color: transparent;
         border: 1px solid transparent;
@@ -600,6 +606,48 @@ def make_tool_icon(kind: str, color: str = Palette.INK, size: int = 20) -> QIcon
         painter.drawLine(QPointF(5.0, 12.5), QPointF(2.5, 10.0))
         painter.drawLine(QPointF(15.0, 7.5), QPointF(17.5, 10.0))
         painter.drawLine(QPointF(15.0, 12.5), QPointF(17.5, 10.0))
+
+    elif kind == "subplot":
+        # 2x2 architectural subplot grid with active vermilion quadrant
+        painter.drawRect(QRectF(2.5, 2.5, 6.5, 6.5))
+        painter.drawRect(QRectF(11.0, 2.5, 6.5, 6.5))
+        painter.drawRect(QRectF(2.5, 11.0, 6.5, 6.5))
+        painter.setPen(QPen(QColor(Palette.VERMILION), 1.5))
+        painter.setBrush(QColor(209, 56, 21, 55))
+        painter.drawRect(QRectF(11.0, 11.0, 6.5, 6.5))
+
+    elif kind == "box_trace":
+        # Dashed ROI box isolating a curve segment
+        dash = QPen(QColor(color), 1.3, Qt.PenStyle.DashLine)
+        painter.setPen(dash)
+        painter.drawRect(QRectF(2.5, 3.5, 15.0, 13.0))
+        painter.setPen(QPen(QColor(Palette.VERMILION), 1.7))
+        path = QPainterPath()
+        path.moveTo(4.5, 14.0)
+        path.cubicTo(8.0, 6.0, 12.0, 13.0, 15.5, 6.5)
+        painter.drawPath(path)
+
+    elif kind == "measure":
+        # Caliper diagonal dimension rule with orthogonal ΔX/ΔY legs
+        painter.setPen(QPen(QColor(Palette.SLATE), 1.1, Qt.PenStyle.DotLine))
+        painter.drawLine(QPointF(3.5, 15.5), QPointF(16.5, 15.5))
+        painter.drawLine(QPointF(16.5, 15.5), QPointF(16.5, 4.5))
+        painter.setPen(QPen(QColor(Palette.VERMILION), 1.6))
+        painter.drawLine(QPointF(3.5, 15.5), QPointF(16.5, 4.5))
+        painter.setBrush(QColor(Palette.INK))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawRect(QRectF(2.0, 14.0, 3.0, 3.0))
+        painter.drawRect(QRectF(15.0, 3.0, 3.0, 3.0))
+
+    elif kind == "zoom_box":
+        # Corner registration brackets + sharp center crosshair
+        t = 4.5
+        for bx, by, sx, sy in ((2.5, 2.5, 1, 1), (17.5, 2.5, -1, 1), (2.5, 17.5, 1, -1), (17.5, 17.5, -1, -1)):
+            painter.drawLine(QPointF(bx, by), QPointF(bx + sx * t, by))
+            painter.drawLine(QPointF(bx, by), QPointF(bx, by + sy * t))
+        painter.setPen(QPen(QColor(Palette.VERMILION), 1.5))
+        painter.drawLine(QPointF(10.0, 6.5), QPointF(10.0, 13.5))
+        painter.drawLine(QPointF(6.5, 10.0), QPointF(13.5, 10.0))
 
     painter.end()
     return QIcon(pm)
