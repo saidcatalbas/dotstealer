@@ -1,6 +1,6 @@
 # dotstealer
 
-Standalone, zero-dependency Windows precision plot digitizer designed as a faster, smarter alternative to WebPlotDigitizer.
+Standalone, zero-dependency Windows precision plot digitizer designed as a faster, smarter alternative to some.
 
 ## Highlights (v0.4.0 — Powered by `findthedotsAI`)
 
