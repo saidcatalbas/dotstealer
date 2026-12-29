@@ -541,9 +541,11 @@ def auto_calibrate_page(
             )
         )
 
-    # Propagate shared X calibration upward/downward to vertically stacked subplots (like Fig. 4a, 4b <- 4c!)
+    # Propagate shared X calibration upward/downward ONLY to vertically stacked subplots whose X-tick
+    # labels were suppressed (`sharex=True`, i.e. zero X-label blobs — NOT categorical bar charts!)
     for i, (bi, ri) in enumerate(zip(bounds_list, results)):
-        if not ri.x_fit.valid:
+        x_label_cnt = sum(1 for r in ri.readings if r.axis == "x")
+        if not ri.x_fit.valid and x_label_cnt == 0:
             for j, (bj, rj) in enumerate(zip(bounds_list, results)):
                 if i == j or not rj.x_fit.valid:
                     continue

@@ -1524,8 +1524,11 @@ def analyze_single_subplot(
                             )
                         )
 
-                # 2) Suppress vertical/horizontal reference lines in grid_mask (so AUTO ALL ignores them)
-                grid_mask[y0:y1, x0:x1] |= seg.ref_line_mask
+                # 2) Suppress vertical/horizontal reference lines (1px dilation catches AA fringes
+                #    while strictly protecting true curve pixels at crossings!)
+                ai_ref = ndimage.binary_dilation(seg.ref_line_mask, iterations=1) & (~seg.curve_mask)
+                grid_mask[y0:y1, x0:x1] |= ai_ref
+                text_mask[y0:y1, x0:x1] |= ai_ref
 
     cal = snap_calibration_to_bounds(bounds)
     return SubplotContext(

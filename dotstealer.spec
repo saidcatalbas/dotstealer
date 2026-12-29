@@ -67,17 +67,24 @@ EXCLUDES = [
 ]
 
 # Optional Option-B AI models: automatically bundled whenever .onnx files are placed in assets/models/
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
+
 MODEL_DIR = ROOT / "assets" / "models"
 ONNX_MODELS = list(MODEL_DIR.glob("*.onnx")) if MODEL_DIR.exists() else []
 EXTRA_DATAS = [(str(p), "assets/models") for p in ONNX_MODELS]
-EXTRA_HIDDEN = ["onnxruntime"] if ONNX_MODELS else []
-if not ONNX_MODELS:
+EXTRA_BINARIES = []
+EXTRA_HIDDEN = []
+if ONNX_MODELS:
+    EXTRA_BINARIES += collect_dynamic_libs("onnxruntime")
+    EXTRA_DATAS += collect_data_files("onnxruntime", includes=["capi/*.dll", "capi/*.pyd"])
+    EXTRA_HIDDEN += ["onnxruntime", "onnxruntime.capi", "onnxruntime.capi._pybind_state"]
+else:
     EXCLUDES.append("onnxruntime")
 
 a = Analysis(
     [str(ROOT / "run_dotstealer.py")],
     pathex=[str(ROOT)],
-    binaries=[],
+    binaries=EXTRA_BINARIES,
     datas=[
         (str(ROOT / "assets" / "fonts"), "assets/fonts"),
         (str(ROOT / "assets" / "icon.ico"), "assets"),

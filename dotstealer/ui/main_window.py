@@ -409,6 +409,11 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.lbl_status, 1)
 
         lay.addWidget(self._vdiv())
+        self.lbl_engine_stat = QLabel(get_ml_engine().status_summary())
+        self.lbl_engine_stat.setProperty("telemetry", True)
+        lay.addWidget(self.lbl_engine_stat)
+
+        lay.addWidget(self._vdiv())
         self.lbl_plots_stat = QLabel("PLOTS: 0")
         self.lbl_plots_stat.setProperty("telemetry", True)
         lay.addWidget(self.lbl_plots_stat)

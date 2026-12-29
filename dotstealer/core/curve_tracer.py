@@ -568,6 +568,13 @@ def trace_curve_from_seed(
     excl_mask = analysis.build_exclusion_mask(include_auto=params.use_auto_exclusions)
     score_roi[excl_mask[y0:y1, x0:x1]] = 0.0
 
+    # Zero out pixel-level AI text & reference-line masks unless the user deliberately clicked on one
+    seed_ix = int(np.clip(round(sx), 0, analysis.image_width - 1))
+    seed_iy = int(np.clip(round(sy), 0, analysis.image_height - 1))
+    if params.use_auto_exclusions and analysis.text_mask is not None:
+        if not bool(analysis.text_mask[seed_iy, seed_ix]):
+            score_roi[analysis.text_mask[y0:y1, x0:x1]] = 0.0
+
     # Zero out axis spines/ticks
     if analysis.axis_mask is not None:
         score_roi[analysis.axis_mask[y0:y1, x0:x1]] = 0.0

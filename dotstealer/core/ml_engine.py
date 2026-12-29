@@ -110,13 +110,13 @@ class MLPlotEngine:
         return ort.InferenceSession(str(model_path), sess_options=opts, providers=["CPUExecutionProvider"])
 
     def seg_model_path(self) -> Path | None:
-        if self._seg_path_override and self._seg_path_override.is_file():
-            return self._seg_path_override
+        if self._seg_path_override is not None:
+            return self._seg_path_override if self._seg_path_override.is_file() else None
         return find_model_file("plot_seg.onnx")
 
     def ocr_model_path(self) -> Path | None:
-        if self._ocr_path_override and self._ocr_path_override.is_file():
-            return self._ocr_path_override
+        if self._ocr_path_override is not None:
+            return self._ocr_path_override if self._ocr_path_override.is_file() else None
         return find_model_file("tick_ocr.onnx")
 
     def is_seg_available(self) -> bool:
