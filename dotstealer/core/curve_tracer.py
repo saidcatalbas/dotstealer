@@ -160,45 +160,42 @@ def _trace_single_valued(
     # Pick run closest to seed_ry
     seed_run = min(init_runs, key=lambda r: abs(r[0] - seed_ry))
     seed_y_sub = seed_run[0]
-    seed_thickness = float(seed_run[2] - seed_run[1] + 1)
+    seed_y0, seed_y1 = seed_run[1], seed_run[2]
+    seed_thickness = float(seed_y1 - seed_y0 + 1)
 
     def _march(direction: int) -> list[tuple[float, float]]:
         pts: list[tuple[float, float]] = [(float(seed_rx), seed_y_sub)]
         slope = 0.0
         cur_y = seed_y_sub
+        prev_ry0, prev_ry1 = seed_y0, seed_y1
         cur_thick = max(1.0, seed_thickness)
         gap_count = 0
         excl_coast = 0
         x = seed_rx + direction
 
-        # Precompute slight look-ahead initial slope if adjacent column has clean continuation
         while 0 <= x < pw:
-            # Predict y using recent local linear regression (robust to 1px jitter)
             if len(pts) >= 4:
-                recent = pts[-min(9, len(pts)) :]
+                recent = pts[-min(7, len(pts)) :]
                 xs_r = np.array([p[0] for p in recent], dtype=np.float64)
                 ys_r = np.array([p[1] for p in recent], dtype=np.float64)
                 dx_span = xs_r[-1] - xs_r[0]
                 if abs(dx_span) >= 2.0:
-                    # Exponentially weighted linear fit favoring newest points
                     w_r = np.linspace(0.4, 1.0, len(recent))
                     xm = np.sum(w_r * xs_r) / np.sum(w_r)
                     ym = np.sum(w_r * ys_r) / np.sum(w_r)
                     denom = float(np.sum(w_r * (xs_r - xm) ** 2))
                     if denom > 1e-6:
                         raw_slope = float(np.sum(w_r * (xs_r - xm) * (ys_r - ym)) / denom)
-                        slope = float(np.clip(raw_slope, -6.0, 6.0))
+                        slope = float(np.clip(raw_slope, -18.0, 18.0))
             elif len(pts) >= 2:
                 dx_s = pts[-1][0] - pts[0][0]
                 if abs(dx_s) >= 1.0:
-                    slope = float(np.clip((pts[-1][1] - pts[0][1]) / dx_s, -4.0, 4.0))
+                    slope = float(np.clip((pts[-1][1] - pts[0][1]) / dx_s, -12.0, 12.0))
 
-            # Dampen predicted vertical drift during long gaps so tangent doesn't fly off wildly
             total_gap = gap_count + excl_coast
             eff_slope = slope * (0.95 ** min(total_gap, 40))
             y_pred = cur_y + eff_slope * direction * (total_gap + 1)
 
-            # Check if predicted trajectory is passing behind an excluded legend/text box
             in_excluded_box = False
             if excl_roi is not None:
                 yp_i = int(np.clip(round(y_pred), 0, ph - 1))
@@ -210,36 +207,37 @@ def _trace_single_valued(
             matched_run = None
 
             if runs:
-                # Search radius scales with stroke thickness, steepness, and current gap length
-                steep_pad = min(14.0, abs(slope) * 2.4)
+                steep_pad = min(22.0, abs(slope) * 2.5)
                 base_radius = max(7.0, cur_thick * 1.8 + steep_pad)
                 search_radius = base_radius + 0.35 * gap_count + (0.22 * excl_coast if excl_coast > 0 else 0.0)
                 search_radius = min(search_radius, 65.0)
 
-                # First check if a run directly overlaps cur_y vertically (handles steep continuous cliffs!)
                 best_cost = 1e9
                 for r in runs:
                     cy, ry0, ry1, peak = r
                     r_thick = float(ry1 - ry0 + 1)
-                    # Distance from predicted y to run interval (0 if predicted y lies inside thick/steep stroke)
+
+                    # Direct pixel-interval adjacency between column x-1 and column x handles arbitrary
+                    # near-vertical cliffs (e.g. dy/dx = 15 on rapid step rises!)
+                    vert_adjacent = (gap_count == 0) and (ry0 <= prev_ry1 + 3) and (ry1 >= prev_ry0 - 3)
+
                     if ry0 - 1.5 <= y_pred <= ry1 + 1.5:
                         dist_pred = abs(cy - y_pred) * 0.45
                     else:
                         dist_pred = min(abs(cy - y_pred), abs(ry0 - y_pred), abs(ry1 - y_pred))
 
-                    # Also check direct continuity from previous y when gap == 0 (for sudden sharp corners/steps!)
-                    if gap_count == 0 and (ry0 - 2 <= cur_y <= ry1 + 2):
+                    if vert_adjacent:
+                        dist_eff = min(dist_pred, abs(cy - cur_y) * 0.35, 3.0)
+                    elif gap_count == 0 and (ry0 - 2 <= cur_y <= ry1 + 2):
                         dist_eff = min(dist_pred, abs(cy - cur_y) * 0.55)
                     else:
                         dist_eff = dist_pred
 
-                    if dist_eff > search_radius:
+                    if not vert_adjacent and dist_eff > search_radius:
                         continue
 
-                    # Crossing protection: if a run suddenly swells huge (2 curves merging at X-junction),
-                    # clamp centroid closer to y_pred instead of jumping to the midpoint of both curves!
                     thick_penalty = 0.0
-                    if r_thick > max(6.0, cur_thick * 2.8) and abs(slope) < 2.0:
+                    if r_thick > max(6.0, cur_thick * 2.8) and abs(slope) < 2.0 and not vert_adjacent:
                         thick_penalty = 0.25 * (r_thick - cur_thick)
 
                     cost = dist_eff + thick_penalty - 1.5 * peak
@@ -251,8 +249,6 @@ def _trace_single_valued(
                 cy, ry0, ry1, _ = matched_run
                 r_thick = float(ry1 - ry0 + 1)
 
-                # If we are at an X-junction where two same-color strokes temporarily fuse into a wide run,
-                # bias the tracked point toward y_pred inside [ry0, ry1] so we sail straight through!
                 if r_thick > max(8.0, cur_thick * 2.6) and abs(slope) < 1.8 and (ry0 <= y_pred <= ry1):
                     y_accept = 0.70 * y_pred + 0.30 * cy
                 else:
@@ -261,6 +257,7 @@ def _trace_single_valued(
 
                 pts.append((float(x), float(y_accept)))
                 cur_y = y_accept
+                prev_ry0, prev_ry1 = ry0, ry1
                 gap_count = 0
                 excl_coast = 0
             else:
@@ -614,6 +611,126 @@ def trace_curve_from_seed(
     )
 
 
+def detect_bar_chart_series(
+    rgb_img: np.ndarray,
+    analysis: PlotAnalysis,
+    lab_img: np.ndarray | None = None,
+) -> list[TraceResult]:
+    """Automatically detect vertical bar charts and extract exact bar top-center coordinates grouped by color.
+
+    Returns an empty list if the plot is not a bar chart so line-curve tracing proceeds normally.
+    """
+    if lab_img is None:
+        lab_img = rgb_to_lab(rgb_img)
+
+    b = analysis.bounds
+    x0, x1 = b.x_min, b.x_max
+    y0, y1 = b.y_min, b.y_max
+    pw, ph = x1 - x0, y1 - y0
+    if pw < 50 or ph < 40:
+        return []
+
+    roi_lab = lab_img[y0:y1, x0:x1]
+    roi_rgb = rgb_img[y0:y1, x0:x1]
+    b_lab = np.array(analysis.bg_lab, dtype=np.float32)
+    de_bg = np.sqrt(np.sum((roi_lab - b_lab) ** 2, axis=-1))
+
+    # A vertical bar rests on the bottom baseline (within 5px of y1) and has solid uniform interior.
+    # Split touching bars of DIFFERENT colors at horizontal Lab jumps (>= 16) before opening!
+    fg = de_bg >= 16.0
+    lab_dx = np.zeros((ph, pw), dtype=np.float32)
+    lab_dx[:, 1:] = np.sqrt(np.sum((roi_lab[:, 1:, :] - roi_lab[:, :-1, :]) ** 2, axis=-1))
+    color_seam = lab_dx >= 18.0
+    fg_split = fg & (~color_seam)
+
+    # Opening with (4, 4) wipes out thin 1-3px curves/text while keeping even short 8px bars!
+    solid = ndimage.binary_opening(fg_split, structure=np.ones((4, 4), dtype=bool))
+    if not np.any(solid):
+        return []
+
+    labeled, n_lbl = ndimage.label(solid, structure=np.ones((3, 3), dtype=np.int32))
+    if n_lbl == 0:
+        return []
+
+    slices = ndimage.find_objects(labeled)
+    bars: list[tuple[float, float, int, int, tuple[int, int, int], tuple[float, float, float]]] = []
+    # Each bar: (cx, top_y, bw, bh, rgb, lab)
+    for idx, slc in enumerate(slices, start=1):
+        if slc is None:
+            continue
+        ry, rx = slc
+        bh = ry.stop - ry.start
+        bw = rx.stop - rx.start
+        if bw < 6 or bw > int(0.40 * pw) or bh < 5:
+            continue
+        # Must sit cleanly anchored on bottom baseline
+        if (ph - ry.stop) > 6:
+            continue
+        comp = labeled[ry, rx] == idx
+        fill = float(np.sum(comp)) / float(max(1, bw * bh))
+        if fill < 0.76:
+            continue
+        # Refine exact top edge on un-opened `fg` inside the bar's central columns
+        c_lo = rx.start + max(1, bw // 4)
+        c_hi = max(c_lo + 1, rx.stop - max(1, bw // 4))
+        col_fg = fg[max(0, ry.start - 4) : ry.stop, c_lo:c_hi]
+        row_occ = np.mean(col_fg, axis=1)
+        top_hits = np.flatnonzero(row_occ >= 0.65)
+        exact_top_ry = (max(0, ry.start - 4) + int(top_hits[0])) if top_hits.size else ry.start
+        cx = x0 + 0.5 * (rx.start + rx.stop - 1)
+        top_y = float(y0 + exact_top_ry)
+
+        # Sample pure interior bar color (avoid edges/borders)
+        ir0, ir1 = ry.start + max(1, bh // 4), max(ry.start + max(1, bh // 4) + 1, ry.stop - max(1, bh // 4))
+        ic0, ic1 = rx.start + max(1, bw // 4), max(rx.start + max(1, bw // 4) + 1, rx.stop - max(1, bw // 4))
+        med_rgb = np.median(roi_rgb[ir0:ir1, ic0:ic1].reshape(-1, 3), axis=0)
+        med_lab = np.median(roi_lab[ir0:ir1, ic0:ic1].reshape(-1, 3), axis=0)
+        bars.append(
+            (
+                cx,
+                top_y,
+                bw,
+                bh,
+                (int(round(med_rgb[0])), int(round(med_rgb[1])), int(round(med_rgb[2]))),
+                (float(med_lab[0]), float(med_lab[1]), float(med_lab[2])),
+            )
+        )
+
+    # Require >= 3 bottom-anchored solid bars covering >= 20% of plot width to confirm a bar chart
+    if len(bars) < 3:
+        return []
+    total_bar_w = sum(bar[2] for bar in bars)
+    if total_bar_w < 0.20 * pw:
+        return []
+
+    # Group bars by CIELAB color (e.g., Coarse blue / Medium red / Fine green)
+    groups: list[tuple[tuple[int, int, int], tuple[float, float, float], list[tuple[float, float]]]] = []
+    for cx, top_y, _, _, rgb_t, lab_t in sorted(bars, key=lambda t: t[0]):
+        matched = False
+        for g_rgb, g_lab, pts in groups:
+            if delta_e(lab_t, g_lab) < 28.0:
+                pts.append((cx, top_y))
+                matched = True
+                break
+        if not matched:
+            groups.append((rgb_t, lab_t, [(cx, top_y)]))
+
+    results: list[TraceResult] = []
+    for g_rgb, g_lab, pts in groups:
+        pts.sort(key=lambda p: p[0])
+        sampled = [DataPoint(px_x=px, px_y=py, source="marker") for px, py in pts]
+        results.append(
+            TraceResult(
+                color_rgb=g_rgb,
+                color_lab=g_lab,
+                seed_px=pts[0],
+                raw_points=pts,
+                sampled_points=sampled,
+            )
+        )
+    return results
+
+
 def auto_detect_curves(
     rgb_img: np.ndarray,
     analysis: PlotAnalysis,
@@ -621,7 +738,7 @@ def auto_detect_curves(
     lab_img: np.ndarray | None = None,
     max_curves: int = 8,
 ) -> list[TraceResult]:
-    """Automatically discover and trace all distinct curves inside the detected plot frame.
+    """Automatically discover and trace all distinct curves (or bar-chart tops) inside the plot frame.
 
     Automatically excludes legends, text labels, axis spines, ticks, and gridlines!
     """
@@ -629,6 +746,11 @@ def auto_detect_curves(
         params = TraceParams()
     if lab_img is None:
         lab_img = rgb_to_lab(rgb_img)
+
+    # First check if this subplot is a vertical bar chart (e.g., flow split / grouped bar chart)
+    bar_series = detect_bar_chart_series(rgb_img, analysis, lab_img=lab_img)
+    if bar_series:
+        return bar_series
 
     bounds = analysis.bounds
     x0, x1 = bounds.x_min, bounds.x_max

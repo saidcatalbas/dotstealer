@@ -125,6 +125,29 @@ def export_csv(
                 writer.writerow(row)
 
 
+def export_subplots_to_folder(
+    folder_path: str | Path,
+    subplots: list[SubplotContext],
+    aligned_common_x: bool = False,
+    precision: int = 6,
+) -> list[Path]:
+    """Export each subplot with extracted data as its own clean CSV file (`Plot_1.csv`, `Plot_2.csv`, ...)."""
+    out_dir = Path(folder_path)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    written: list[Path] = []
+    for idx, sp in enumerate(subplots, start=1):
+        visible = [s for s in sp.series if s.visible and s.points]
+        if not visible:
+            continue
+        safe_name = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in sp.name).strip("_")
+        fname = f"{safe_name or f'Plot_{idx}'}.csv"
+        out_file = out_dir / fname
+        tr = CalibrationTransform(sp.calibration)
+        export_csv(out_file, sp.series, tr, aligned_common_x=aligned_common_x, precision=precision)
+        written.append(out_file)
+    return written
+
+
 def export_all_subplots_csv(
     path: str | Path,
     subplots: list[SubplotContext],

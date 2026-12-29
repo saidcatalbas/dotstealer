@@ -54,6 +54,7 @@ from ..core.exporter import (
     export_all_subplots_json,
     export_csv,
     export_json,
+    export_subplots_to_folder,
     format_python_snippet,
     format_tsv,
     generate_demo_multi_subplot_image,
@@ -307,6 +308,7 @@ class MainWindow(QMainWindow):
         self.act_exp_json = self.menu_export.addAction("", self.action_export_json)
         self.act_exp_py = self.menu_export.addAction("", self.action_copy_python)
         self.menu_export.addSeparator()
+        self.act_exp_sep_csv = self.menu_export.addAction("", self.action_export_separate_subplot_csvs)
         self.act_exp_all_csv = self.menu_export.addAction("", self.action_export_all_subplots_csv)
         self.act_exp_all_json = self.menu_export.addAction("", self.action_export_all_subplots_json)
         self.menu_export.addSeparator()
@@ -762,6 +764,14 @@ class MainWindow(QMainWindow):
         lay.setContentsMargins(12, 8, 12, 10)
         lay.setSpacing(7)
 
+        # Quick subplot switcher strip right inside DATA tab for multi-panel pages
+        self.data_subplot_bar = QWidget()
+        self.data_subplot_bar_lay = QHBoxLayout(self.data_subplot_bar)
+        self.data_subplot_bar_lay.setContentsMargins(0, 0, 0, 0)
+        self.data_subplot_bar_lay.setSpacing(4)
+        self.data_subplot_bar.setVisible(False)
+        lay.addWidget(self.data_subplot_bar)
+
         self.hdr_extracted = SectionHeader("EXTRACTED SERIES")
         lay.addWidget(self.hdr_extracted)
 
@@ -817,11 +827,15 @@ class MainWindow(QMainWindow):
         self.btn_data_csv = QPushButton()
         self.btn_data_csv.setProperty("mono", True)
         self.btn_data_csv.clicked.connect(self.action_export_csv)
+        self.btn_data_all_csvs = QPushButton()
+        self.btn_data_all_csvs.setProperty("mono", True)
+        self.btn_data_all_csvs.clicked.connect(self.action_export_separate_subplot_csvs)
         self.btn_data_py = QPushButton()
         self.btn_data_py.setProperty("mono", True)
         self.btn_data_py.clicked.connect(self.action_copy_python)
-        exp_row.addWidget(self.btn_data_tsv, 2)
+        exp_row.addWidget(self.btn_data_tsv, 1)
         exp_row.addWidget(self.btn_data_csv, 1)
+        exp_row.addWidget(self.btn_data_all_csvs, 1)
         exp_row.addWidget(self.btn_data_py, 1)
         lay.addLayout(exp_row)
 
@@ -897,6 +911,7 @@ class MainWindow(QMainWindow):
         self.act_exp_aligned.setText(tr(L, "exp_aligned_csv"))
         self.act_exp_json.setText(tr(L, "exp_json"))
         self.act_exp_py.setText(tr(L, "exp_python"))
+        self.act_exp_sep_csv.setText(tr(L, "exp_sep_csv"))
         self.act_exp_all_csv.setText(tr(L, "exp_all_csv"))
         self.act_exp_all_json.setText(tr(L, "exp_all_json"))
         self.act_save_proj.setText(tr(L, "exp_save_proj"))
@@ -983,6 +998,7 @@ class MainWindow(QMainWindow):
         self.hdr_table.set_title(tr(L, "sec_coords"))
         self.btn_data_tsv.setText(tr(L, "btn_copy_tsv"))
         self.btn_data_csv.setText(tr(L, "btn_csv"))
+        self.btn_data_all_csvs.setText(tr(L, "btn_all_csvs"))
         self.btn_data_py.setText(tr(L, "btn_python"))
 
         if self._rgb is None:
@@ -1545,7 +1561,8 @@ class MainWindow(QMainWindow):
         sp.series.clear()
         sp.series_counter = 0
         for tr_res in results:
-            s = self._create_series(sp, color_rgb=tr_res.color_rgb, kind="curve")
+            is_bar_or_marker = bool(tr_res.sampled_points) and all(p.source == "marker" for p in tr_res.sampled_points)
+            s = self._create_series(sp, color_rgb=tr_res.color_rgb, kind="scatter" if is_bar_or_marker else "curve")
             s.raw_points = tr_res.raw_points
             s.points = tr_res.sampled_points
             s.seed_px = tr_res.seed_px
@@ -1571,7 +1588,12 @@ class MainWindow(QMainWindow):
                 sp.series.clear()
                 sp.series_counter = 0
                 for tr_res in results:
-                    s = self._create_series(sp, color_rgb=tr_res.color_rgb, kind="curve")
+                    is_bar_or_marker = bool(tr_res.sampled_points) and all(
+                        p.source == "marker" for p in tr_res.sampled_points
+                    )
+                    s = self._create_series(
+                        sp, color_rgb=tr_res.color_rgb, kind="scatter" if is_bar_or_marker else "curve"
+                    )
                     s.raw_points = tr_res.raw_points
                     s.points = tr_res.sampled_points
                     s.seed_px = tr_res.seed_px
@@ -1932,6 +1954,21 @@ class MainWindow(QMainWindow):
             export_json(path, sp.series, self._active_transform(sp))
             self._set_status(f"EXPORTED JSON: {Path(path).name}")
 
+    def action_export_separate_subplot_csvs(self) -> None:
+        if self._page is None or not any(
+            s.visible and s.points for sp in self._page.subplots for s in sp.series
+        ):
+            self._set_status("NO DATA ACROSS SUBPLOTS TO EXPORT")
+            return
+        folder = QFileDialog.getExistingDirectory(self, "Select Folder for Separate Subplot CSVs")
+        if not folder:
+            return
+        files = export_subplots_to_folder(folder, self._page.subplots)
+        names = ", ".join(p.name for p in files[:4])
+        if len(files) > 4:
+            names += f" (+{len(files) - 4})"
+        self._set_status(f"EXPORTED {len(files)} SEPARATE CSV FILES: {names}")
+
     def action_export_all_subplots_csv(self) -> None:
         if self._page is None or not any(
             s.visible and s.points for sp in self._page.subplots for s in sp.series
@@ -2015,6 +2052,25 @@ class MainWindow(QMainWindow):
                 self.combo_subplot.addItem(f"P{i + 1} · {item_sp.name}  ({c_cnt} ser, {p_cnt} pts)", item_sp.id)
             if sp_sel_idx >= 0:
                 self.combo_subplot.setCurrentIndex(sp_sel_idx)
+
+            # Rebuild quick subplot switcher buttons in DATA tab when >= 2 subplots exist
+            while self.data_subplot_bar_lay.count():
+                item = self.data_subplot_bar_lay.takeAt(0)
+                if item.widget():
+                    item.widget().deleteLater()
+            if len(subplots) >= 2:
+                self.data_subplot_bar.setVisible(True)
+                for i, item_sp in enumerate(subplots):
+                    btn_sp = QPushButton(f"P{i + 1}")
+                    btn_sp.setProperty("mono", True)
+                    btn_sp.setProperty("topbar", True)
+                    if item_sp.id == self._active_subplot_id:
+                        btn_sp.setProperty("primary", True)
+                    btn_sp.clicked.connect(lambda checked=False, sid=item_sp.id: self._on_subplot_selected(sid))
+                    self.data_subplot_bar_lay.addWidget(btn_sp, 1)
+            else:
+                self.data_subplot_bar.setVisible(False)
+            self.btn_data_all_csvs.setVisible(len(subplots) >= 2)
 
             # Sync calibration tab
             cal = sp.calibration if sp else AxisCalibration()

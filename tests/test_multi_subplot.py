@@ -10,6 +10,7 @@ from dotstealer.core.curve_tracer import auto_detect_curves, trace_curve_in_box
 from dotstealer.core.exporter import (
     export_all_subplots_csv,
     export_all_subplots_json,
+    export_subplots_to_folder,
     generate_demo_multi_subplot_image,
     generate_demo_plot_image,
 )
@@ -71,6 +72,12 @@ def test_detect_8_subplots_2x4_with_legends_and_batch_extract(tmp_path: Path) ->
     payload = json.loads(json_out.read_text(encoding="utf-8"))
     assert len(payload["subplots"]) == 8
     assert all(len(sp_d["series"]) == 2 for sp_d in payload["subplots"])
+
+    # Test 1-click separate CSV export per subplot
+    sep_dir = tmp_path / "separate_csvs"
+    written = export_subplots_to_folder(sep_dir, page.subplots)
+    assert len(written) == 8
+    assert all(p.exists() and p.suffix == ".csv" for p in written)
 
 
 def test_detect_8_subplots_open_l_axes_4x2() -> None:

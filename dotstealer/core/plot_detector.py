@@ -1013,7 +1013,17 @@ def _detect_framed_legend_boxes(
     b_lab = np.array(bg_lab, dtype=np.float32)
     de_bg = np.sqrt(np.sum((roi_lab - b_lab) ** 2, axis=-1))
     chroma = np.hypot(roi_lab[..., 1], roi_lab[..., 2])
-    border_fg = (de_bg >= 7.5) & (chroma <= 18.0) & (~axis_mask[y0:y1, x0:x1])
+
+    # Use BOTH contrast against subplot bg AND local ridge contrast (handles shaded plots like Panel (b)
+    # where a legend box sits half-on/half-off a yellow shaded Active Core band!)
+    L_roi = roi_lab[..., 0]
+    Lv = np.pad(L_roi, ((4, 4), (0, 0)), mode="edge")
+    Lh = np.pad(L_roi, ((0, 0), (4, 4)), mode="edge")
+    r_h = np.minimum(np.abs(L_roi - Lv[:ph, :]), np.abs(L_roi - Lv[8 : 8 + ph, :]))
+    r_v = np.minimum(np.abs(L_roi - Lh[:, :pw]), np.abs(L_roi - Lh[:, 8 : 8 + pw]))
+    local_border = np.maximum(r_h, r_v) >= 8.0
+
+    border_fg = ((de_bg >= 7.5) | local_border) & (chroma <= 18.0) & (~axis_mask[y0:y1, x0:x1])
 
     min_bw = max(28, int(0.06 * pw))
     max_bw = int(0.68 * pw)
@@ -1021,7 +1031,7 @@ def _detect_framed_legend_boxes(
     max_bh = int(0.58 * ph)
 
     h_segs: list[tuple[int, int, int]] = []
-    for ry in range(2, ph - 2):
+    for ry in range(1, ph - 1):
         for xs, xe in _all_runs_1d(border_fg[ry], min_len=min_bw, max_gap=2, min_density=0.70):
             seg_len = xe - xs + 1
             if min_bw <= seg_len <= max_bw:
@@ -1084,9 +1094,12 @@ def _detect_framed_legend_boxes(
             exact_x0 = max(0, bx0 - 4) + lx_off
             exact_x1 = max(0, bx1 - 4) + rx_off
 
-            inner_de = de_bg[yt + 3 : yb - 2, exact_x0 + 3 : exact_x1 - 2]
-            if inner_de.size < 36:
+            # Validate interior using box's OWN local background (works even over shaded Active Core bands!)
+            inner_roi = roi_lab[yt + 3 : yb - 2, exact_x0 + 3 : exact_x1 - 2]
+            if inner_roi.size < 108:
                 continue
+            inner_bg = np.median(inner_roi.reshape(-1, 3), axis=0)
+            inner_de = np.sqrt(np.sum((inner_roi - inner_bg) ** 2, axis=-1))
             bg_frac = float(np.mean(inner_de < 10.0))
             fg_frac = float(np.mean(inner_de >= 18.0))
             if bg_frac < 0.30 or fg_frac < 0.010:
@@ -1096,30 +1109,54 @@ def _detect_framed_legend_boxes(
             if n_comp < 3:
                 continue
 
-            score = (left_occ + right_occ) + min(1.5, n_comp / 12.0)
+            # Reject accidental non-legend boxes formed by crossing gridlines/curves with zero text glyphs:
+            # count compact glyph-like dark components inside the box
+            inner_chr = np.hypot(inner_roi[..., 1], inner_roi[..., 2])
+            inner_dark = (inner_de >= 20.0) & (inner_chr <= 24.0)
+            lbl_d, nd_c = ndimage.label(inner_dark, structure=np.ones((3, 3), dtype=np.int32))
+            glyph_hits = 0
+            if nd_c > 0:
+                for d_slc in ndimage.find_objects(lbl_d):
+                    if d_slc is None:
+                        continue
+                    dh = d_slc[0].stop - d_slc[0].start
+                    dw = d_slc[1].stop - d_slc[1].start
+                    if 4 <= dh <= 20 and 1 <= dw <= 22:
+                        glyph_hits += 1
+            if glyph_hits < 4:
+                continue
+
+            score = (left_occ + right_occ) + min(2.0, glyph_hits / 10.0)
             candidates.append((score, exact_x0, yt, exact_x1, yb))
 
     candidates.sort(key=lambda t: t[0], reverse=True)
     kept: list[ExclusionBox] = []
     for _, bx0, by0, bx1, by1 in candidates:
-        gx0 = max(bounds.x_min, x0 + bx0 - 3)
-        gy0 = max(bounds.y_min, y0 + by0 - 3)
-        gx1 = min(bounds.x_max, x0 + bx1 + 3)
-        gy1 = min(bounds.y_max, y0 + by1 + 3)
+        # Pad by 4px to completely swallow dark/gray legend frame borders
+        gx0 = max(bounds.x_min, x0 + bx0 - 4)
+        gy0 = max(bounds.y_min, y0 + by0 - 4)
+        gx1 = min(bounds.x_max, x0 + bx1 + 4)
+        gy1 = min(bounds.y_max, y0 + by1 + 4)
 
-        overlaps = False
+        merged_existing = False
         for ex in kept:
             ix0 = max(gx0, ex.x_min)
             iy0 = max(gy0, ex.y_min)
             ix1 = min(gx1, ex.x_max)
             iy1 = min(gy1, ex.y_max)
-            if ix1 > ix0 and iy1 > iy0:
-                inter = (ix1 - ix0) * (iy1 - iy0)
-                min_area = min((gx1 - gx0) * (gy1 - gy0), ex.width * ex.height)
-                if inter > 0.30 * max(1, min_area):
-                    overlaps = True
-                    break
-        if not overlaps:
+            inter = max(0, ix1 - ix0) * max(0, iy1 - iy0)
+            min_area = min((gx1 - gx0) * (gy1 - gy0), ex.width * ex.height)
+            # Merge overlapping OR vertically stacked halves of the same legend box (same x-span!)
+            same_x = abs(gx0 - ex.x_min) <= 10 and abs(gx1 - ex.x_max) <= 10
+            v_touch = max(gy0 - ex.y_max, ex.y_min - gy1) <= 10
+            if (inter > 0.25 * max(1, min_area)) or (same_x and v_touch):
+                ex.x_min = min(ex.x_min, gx0)
+                ex.y_min = min(ex.y_min, gy0)
+                ex.x_max = max(ex.x_max, gx1)
+                ex.y_max = max(ex.y_max, gy1)
+                merged_existing = True
+                break
+        if not merged_existing:
             kept.append(
                 ExclusionBox(
                     x_min=gx0,
@@ -1162,16 +1199,38 @@ def _detect_frameless_legends_and_text(
     chroma = np.hypot(roi_lab[..., 1], roi_lab[..., 2])
 
     valid_zone = (~axis_mask[y0:y1, x0:x1]) & (~grid_mask[y0:y1, x0:x1]) & (~already[y0:y1, x0:x1])
-    all_fg = (de_bg >= 18.0) & valid_zone
-    text_fg = (de_bg >= 20.0) & (chroma <= 28.0) & valid_zone
+    all_fg = (de_bg >= 15.0) & valid_zone
+    chrom_fg = (de_bg >= 14.0) & (chroma >= 18.0) & valid_zone
+    # Dilate chromatic curve ink by 1px so black-outlined markers attached to colored curves are NEVER treated as text!
+    near_chrom = ndimage.binary_dilation(chrom_fg, structure=np.ones((3, 3), dtype=bool))
+    text_fg = (de_bg >= 20.0) & (chroma <= 22.0) & valid_zone & (~near_chrom)
 
     structure = np.ones((3, 3), dtype=np.int32)
+    # Label ALL foreground pixels first (curves + markers + text combined) so we can reject
+    # any dark piece that is physically connected to an extended curve!
+    labeled_all, n_all = ndimage.label(all_fg, structure=structure)
+    all_slices = ndimage.find_objects(labeled_all) if n_all > 0 else []
+
+    max_gw = max(20, int(0.055 * pw))
+    max_gh = max(24, int(0.075 * ph))
+
+    # Build mask of pixels belonging to large connected components (data curves, solid bars, etc.)
+    large_all_mask = np.zeros((ph, pw), dtype=bool)
+    for a_idx, a_slc in enumerate(all_slices, start=1):
+        if a_slc is None:
+            continue
+        ah = a_slc[0].stop - a_slc[0].start
+        aw = a_slc[1].stop - a_slc[1].start
+        if aw > max_gw + 6 or ah > max_gh + 6:
+            large_all_mask[a_slc] |= labeled_all[a_slc] == a_idx
+
+    # Text glyphs MUST NOT belong to any extended curve/bar component!
+    text_fg &= ~large_all_mask
+
     labeled_txt, n_txt = ndimage.label(text_fg, structure=structure)
     if n_txt == 0:
         return [], text_mask
 
-    max_gw = max(20, int(0.055 * pw))
-    max_gh = max(24, int(0.075 * ph))
     slices = ndimage.find_objects(labeled_txt)
 
     glyphs: list[tuple[int, int, int, int, int, float, int]] = []
@@ -1181,12 +1240,14 @@ def _detect_frameless_legends_and_text(
         ry, rx = slc
         gh = ry.stop - ry.start
         gw = rx.stop - rx.start
-        if gh < 4 or gh > max_gh or gw < 1 or gw > max_gw:
+        # Real readable text glyphs are >= 6px tall (rejects 2-3px flat dashes of dashed curves!)
+        if gh < 6 or gh > max_gh or gw < 1 or gw > max_gw:
             continue
-        if gw / max(1.0, float(gh)) > 2.8:
+        # Reject wide flat horizontal dashes (w/h > 2.0)
+        if gw / max(1.0, float(gh)) > 2.0:
             continue
         area = int(np.sum(labeled_txt[ry, rx] == idx))
-        if area < 4 or area > int(max_gw * max_gh * 0.72):
+        if area < 5 or area > int(max_gw * max_gh * 0.72):
             continue
         yc = 0.5 * (ry.start + ry.stop)
         glyphs.append((rx.start, ry.start, rx.stop, ry.stop, area, yc, gh))
@@ -1209,18 +1270,19 @@ def _detect_frameless_legends_and_text(
             best_dx = 1e9
             cur_h = max(g[6] for g in line)
             cur_yc = float(np.median([g[5] for g in line]))
-            max_dx = max(14, int(1.65 * cur_h))
+            max_dx = max(12, int(1.35 * cur_h))
             for j in order:
                 if used[j]:
                     continue
                 g = glyphs[j]
                 dx = g[0] - cur[2]
-                if dx < -3 or dx > max_dx:
+                if dx < -2 or dx > max_dx:
                     continue
-                if abs(g[5] - cur_yc) > max(4.5, 0.55 * max(cur_h, g[6])):
+                # Strict horizontal baseline alignment (real text never slopes diagonally like a curve!)
+                if abs(g[5] - cur_yc) > max(3.0, 0.36 * max(cur_h, g[6])):
                     continue
                 h_ratio = min(cur_h, g[6]) / max(1.0, float(max(cur_h, g[6])))
-                if h_ratio < 0.30:
+                if h_ratio < 0.35:
                     continue
                 if dx < best_dx:
                     best_dx = dx
@@ -1230,12 +1292,25 @@ def _detect_frameless_legends_and_text(
             line.append(glyphs[best_j])
             used[best_j] = True
             cur = glyphs[best_j]
-        if len(line) >= 3:
+        if len(line) >= 4:
+            # Verify genuine flat horizontal word line:
+            # 1) Tight kerning (>= 2 gaps <= 0.65 * line_h)
+            # 2) Flat horizontal baseline (linear slope |dy/dx| <= 0.045, max deviation <= 3.0px)
+            # 3) Character aspect ratio is text-like (median w/h <= 1.35, NOT wide dashes)
             line_h = max(g[3] for g in line) - min(g[1] for g in line)
             gaps = [line[k + 1][0] - line[k][2] for k in range(len(line) - 1)]
-            tight_gaps = sum(1 for gp in gaps if gp <= max(5, int(0.85 * line_h)))
+            tight_gaps = sum(1 for gp in gaps if gp <= max(4, int(0.65 * line_h)))
             total_w = max(g[2] for g in line) - min(g[0] for g in line)
-            if tight_gaps >= 2 and total_w >= 14 and line_h <= max_gh + 6:
+            xs_c = np.array([0.5 * (g[0] + g[2]) for g in line], dtype=np.float64)
+            ys_c = np.array([g[5] for g in line], dtype=np.float64)
+            med_ar = float(np.median([(g[2] - g[0]) / max(1.0, float(g[6])) for g in line]))
+            span_x = float(xs_c[-1] - xs_c[0])
+            slope_ok = True
+            if span_x > 8.0:
+                slope = abs((ys_c[-1] - ys_c[0]) / span_x)
+                y_spread = float(ys_c.max() - ys_c.min())
+                slope_ok = slope <= 0.045 and y_spread <= max(3.5, 0.35 * line_h)
+            if tight_gaps >= 2 and total_w >= 18 and line_h <= max_gh + 4 and med_ar <= 1.35 and slope_ok:
                 lines.append(line)
 
     if not lines:
@@ -1278,9 +1353,6 @@ def _detect_frameless_legends_and_text(
                     l_used[j] = True
                     changed = True
         blocks.append(blk)
-
-    labeled_all, n_all = ndimage.label(all_fg, structure=structure)
-    all_slices = ndimage.find_objects(labeled_all) if n_all > 0 else []
 
     new_boxes: list[ExclusionBox] = []
     for blk in blocks:
@@ -1325,10 +1397,45 @@ def _detect_frameless_legends_and_text(
         gx1 = min(bounds.x_max, x0 + ex1 + pad)
         gy1 = min(bounds.y_max, y0 + ey1 + pad)
 
-        if (gx1 - gx0) * (gy1 - gy0) > 0.40 * pw * ph:
+        # If a thin gray/dark legend frame border sits within 7px outside this detected legend text block,
+        # expand outward to swallow the entire frame border cleanly (prevents stray dots along legend borders!)
+        is_legend = found_swatch or len(blk) >= 2
+        if is_legend:
+            bw_loc = max(1, gx1 - gx0)
+            # Check above for horizontal border line
+            for dy in range(1, 8):
+                ry_chk = gy0 - dy - y0
+                if 0 <= ry_chk < ph:
+                    row_de = de_bg[ry_chk, max(0, gx0 - x0) : min(pw, gx1 - x0)]
+                    row_ch = chroma[ry_chk, max(0, gx0 - x0) : min(pw, gx1 - x0)]
+                    if row_de.size >= 20 and float(np.mean((row_de >= 8.0) & (row_ch <= 18.0))) >= 0.65:
+                        gy0 = max(bounds.y_min, y0 + ry_chk - 3)
+            # Check below for horizontal border line
+            for dy in range(1, 8):
+                ry_chk = gy1 + dy - y0
+                if 0 <= ry_chk < ph:
+                    row_de = de_bg[ry_chk, max(0, gx0 - x0) : min(pw, gx1 - x0)]
+                    row_ch = chroma[ry_chk, max(0, gx0 - x0) : min(pw, gx1 - x0)]
+                    if row_de.size >= 20 and float(np.mean((row_de >= 8.0) & (row_ch <= 18.0))) >= 0.65:
+                        gy1 = min(bounds.y_max, y0 + ry_chk + 3)
+            # Check left & right for vertical border lines
+            for dx in range(1, 8):
+                rx_l = gx0 - dx - x0
+                if 0 <= rx_l < pw:
+                    col_de = de_bg[max(0, gy0 - y0) : min(ph, gy1 - y0), rx_l]
+                    col_ch = chroma[max(0, gy0 - y0) : min(ph, gy1 - y0), rx_l]
+                    if col_de.size >= 14 and float(np.mean((col_de >= 8.0) & (col_ch <= 18.0))) >= 0.60:
+                        gx0 = max(bounds.x_min, x0 + rx_l - 3)
+                rx_r = gx1 + dx - x0
+                if 0 <= rx_r < pw:
+                    col_de = de_bg[max(0, gy0 - y0) : min(ph, gy1 - y0), rx_r]
+                    col_ch = chroma[max(0, gy0 - y0) : min(ph, gy1 - y0), rx_r]
+                    if col_de.size >= 14 and float(np.mean((col_de >= 8.0) & (col_ch <= 18.0))) >= 0.60:
+                        gx1 = min(bounds.x_max, x0 + rx_r + 3)
+
+        if (gx1 - gx0) * (gy1 - gy0) > 0.42 * pw * ph:
             continue
 
-        is_legend = found_swatch or len(blk) >= 2
         new_boxes.append(
             ExclusionBox(
                 x_min=gx0,
