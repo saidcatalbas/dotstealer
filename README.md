@@ -45,7 +45,15 @@ Standalone, zero-dependency Windows precision plot digitizer designed as a faste
 | `Ctrl+Z` / `Ctrl+Y` | Undo / Redo |
 | `Ctrl+Shift+C` | Copy TSV to clipboard |
 
-## Build Standalone `dotstealer.exe` from Source
+## Download & Run
+
+- **Windows (x64):** Download `dotstealer.exe` from [GitHub Releases](https://github.com/saidcatalbas/dotstealer/releases) and double-click — no installation or Python required.
+- **macOS (Apple Silicon M1–M4 & Intel):** Download `dotstealer-macos-arm64.dmg` (Apple Silicon) or `dotstealer-macos-intel.dmg` (Intel) from [GitHub Releases](https://github.com/saidcatalbas/dotstealer/releases), drag `dotstealer.app` to `Applications`, and on first launch run once in Terminal (standard for unsigned open-source macOS apps):
+  ```bash
+  xattr -cr /Applications/dotstealer.app
+  ```
+
+## Build Standalone Executable from Source
 
 ```powershell
 py -3.14 -m venv .venv

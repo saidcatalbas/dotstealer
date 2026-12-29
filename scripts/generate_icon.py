@@ -45,8 +45,14 @@ def generate_icons() -> None:
 
     png_path = assets / "icon.png"
     ico_path = assets / "icon.ico"
+    icns_path = assets / "icon.icns"
     img.save(png_path, format="PNG")
     img.save(ico_path, format="ICO", sizes=[(256, 256), (128, 128), (64, 64), (48, 48), (32, 32), (16, 16)])
+    hi.save(
+        icns_path,
+        format="ICNS",
+        sizes=[(512, 512), (256, 256), (128, 128), (64, 64), (32, 32), (16, 16)],
+    )
 
     # Crisp 9x6 geometric arrows for flat comboboxes & spinboxes
     ink = (22, 22, 20, 255)
@@ -60,7 +66,7 @@ def generate_icons() -> None:
     ud.polygon([(4, 0), (7, 4), (1, 4)], fill=ink)
     up.save(assets / "arrow_up.png", format="PNG")
 
-    print(f"Generated {png_path}, {ico_path}, and crisp UI arrows")
+    print(f"Generated {png_path}, {ico_path}, {icns_path}, and crisp UI arrows")
 
 
 if __name__ == "__main__":

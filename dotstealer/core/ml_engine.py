@@ -60,6 +60,11 @@ def _candidate_model_dirs() -> list[Path]:
     if getattr(sys, "frozen", False):
         exe_dir = Path(sys.executable).resolve().parent
         dirs.append(exe_dir / "models")
+        if sys.platform == "darwin":
+            # Support macOS .app bundle Contents/Resources/assets/models and adjacent to .app
+            contents_dir = exe_dir.parent
+            dirs.append(contents_dir / "Resources" / "assets" / "models")
+            dirs.append(contents_dir.parent.parent / "models")
         meipass = getattr(sys, "_MEIPASS", None)
         if meipass:
             dirs.append(Path(meipass) / "assets" / "models")

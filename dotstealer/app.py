@@ -24,15 +24,21 @@ def main(argv: list[str] | None = None) -> int:
     sans, mono = load_bundled_fonts(app)
     app.setStyleSheet(build_stylesheet(sans=sans, mono=mono))
 
-    icon_file = asset_path("icon.ico")
-    if icon_file.exists():
-        app.setWindowIcon(QIcon(str(icon_file)))
-    else:
+    if sys.platform == "darwin":
         png_file = asset_path("icon.png")
         if png_file.exists():
             app.setWindowIcon(QIcon(str(png_file)))
+    else:
+        icon_file = asset_path("icon.ico")
+        if icon_file.exists():
+            app.setWindowIcon(QIcon(str(icon_file)))
+        else:
+            png_file = asset_path("icon.png")
+            if png_file.exists():
+                app.setWindowIcon(QIcon(str(png_file)))
 
-    initial_file = args[1] if len(args) > 1 else None
+    # Ignore macOS LaunchServices -psn_* flags and CLI switches when checking for initial file
+    initial_file = next((a for a in args[1:] if not a.startswith("-")), None)
     window = MainWindow(initial_file=initial_file)
     window.show()
     return app.exec()
