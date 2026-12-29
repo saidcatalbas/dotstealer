@@ -27,3 +27,7 @@ dotstealer = "dotstealer.app:main"
 
 [tool.setuptools.packages.find]
 include = ["dotstealer*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

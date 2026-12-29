@@ -28,7 +28,7 @@ jobs:
         run: python scripts/generate_icon.py
 
       - name: Run unit tests
-        run: pytest -v
+        run: python -m pytest -v
 
       - name: Build standalone dotstealer.exe
         run: python -m PyInstaller --noconfirm --clean dotstealer.spec
