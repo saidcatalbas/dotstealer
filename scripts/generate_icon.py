@@ -11,33 +11,37 @@ def generate_icons() -> None:
     assets = root / "assets"
     assets.mkdir(parents=True, exist_ok=True)
 
-    size = 256
-    img = Image.new("RGBA", (size, size), (22, 22, 20, 255))  # Carbon obsidian square
-    draw = ImageDraw.Draw(img)
-
-    # Outer 4px bone hairline frame (strict 90-degree corners!)
-    draw.rectangle([8, 8, size - 9, size - 9], outline=(243, 241, 235, 255), width=4)
-
-    # Subtle internal architectural crosshair axes
-    draw.line([(48, 36), (48, 212)], fill=(120, 117, 108, 255), width=4)
-    draw.line([(44, 208), (220, 208)], fill=(120, 117, 108, 255), width=4)
-
-    # Precision curve path in bone white
-    pts = [
-        (56, 188),
-        (84, 152),
-        (114, 92),
-        (146, 118),
-        (180, 74),
-        (212, 56),
-    ]
-    draw.line(pts, fill=(243, 241, 235, 255), width=10)
-
-    # Sharp square vermilion stolen data dots
+    # Option A — RETICLE CURVE (supersampled 512 -> 256 for razor-sharp edges)
+    sz = 512
+    ink = (22, 22, 20, 255)
+    paper = (243, 241, 235, 255)
+    slate = (112, 108, 99, 255)
     vermilion = (209, 56, 21, 255)
+
+    hi = Image.new("RGBA", (sz, sz), ink)
+    draw = ImageDraw.Draw(hi)
+
+    # Outer bone hairline frame (strict 90-degree corners)
+    draw.rectangle([16, 16, sz - 17, sz - 17], outline=paper, width=8)
+
+    # Crisp L-axes with inward scientific ticks
+    draw.line([(92, 74), (92, 424)], fill=slate, width=8)
+    draw.line([(84, 416), (438, 416)], fill=slate, width=8)
+    for t in (156, 242, 328):
+        draw.line([(92, t), (112, t)], fill=slate, width=6)
+    for t in (180, 270, 360):
+        draw.line([(t, 416), (t, 396)], fill=slate, width=6)
+
+    # Precision curve path in archival paper bone
+    pts = [(108, 372), (168, 304), (228, 176), (294, 234), (364, 146), (426, 108)]
+    draw.line(pts, fill=paper, width=20, joint="curve")
+
+    # 4 sharp square vermilion stolen data dots
     for cx, cy in (pts[0], pts[2], pts[4], pts[5]):
-        r = 12
-        draw.rectangle([cx - r, cy - r, cx + r, cy + r], fill=vermilion, outline=(22, 22, 20, 255), width=3)
+        r = 24
+        draw.rectangle([cx - r, cy - r, cx + r, cy + r], fill=vermilion, outline=ink, width=6)
+
+    img = hi.resize((256, 256), Image.Resampling.LANCZOS)
 
     png_path = assets / "icon.png"
     ico_path = assets / "icon.ico"
