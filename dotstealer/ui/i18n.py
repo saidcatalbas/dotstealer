@@ -162,7 +162,9 @@ STRINGS: dict[LangCode, dict[str, str]] = {
         "cal_skew": "CALIBRATED · SKEW",
         # Info dialog
         "info_title": "About dotstealer",
-        "info_tagline": "Standalone precision scientific plot digitizer with automatic multi-subplot detection, 3-layer legend rejection, and 1-click direct curve tracing.",
+        "info_tagline": "Standalone precision scientific plot digitizer powered by findthedotsAI — automatic multi-subplot detection, semantic legend/reference-line separation, and zero-click OCR axis calibration.",
+        "info_ai_hdr": "EMBEDDED AI ENGINE",
+        "info_ai_body": "findthedotsAI (5.18M parameters · 19.9 MB ONNX, 100% offline CPU): 3.72M SegFormer-B0 semantic plot parser + 1.46M custom CRNN-CTC scientific axis tick OCR.",
         "info_contact": "CONTACT",
         "info_repo": "REPOSITORY",
         "info_license_hdr": "USAGE & COPYRIGHT",
@@ -328,7 +330,9 @@ STRINGS: dict[LangCode, dict[str, str]] = {
         "cal_skew": "KALİBRELİ · EĞİK",
         # Info dialog
         "info_title": "dotstealer Hakkında",
-        "info_tagline": "Otomatik çoklu subplot tespiti, 3 katmanlı legend reddi ve tek tıkla doğrudan eğri izleme sunan bağımsız hassas bilimsel grafik sayısallaştırıcı.",
+        "info_tagline": "findthedotsAI destekli bağımsız hassas bilimsel grafik sayısallaştırıcı — otomatik çoklu subplot tespiti, semantik legend/referans çizgisi ayrımı ve sıfır-tıkla OCR eksen kalibrasyonu.",
+        "info_ai_hdr": "GÖMÜLÜ YAPAY ZEKA MOTORU",
+        "info_ai_body": "findthedotsAI (5.18M parametre · 19.9 MB ONNX, %100 çevrimdışı CPU): 3.72M SegFormer-B0 semantik grafik ayrıştırıcı + 1.46M özel CRNN-CTC bilimsel eksen OCR.",
         "info_contact": "İLETİŞİM",
         "info_repo": "GITHUB REPOSU",
         "info_license_hdr": "KULLANIM VE TELİF HAKKI",

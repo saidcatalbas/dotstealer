@@ -36,6 +36,9 @@ from .ml_constants import (
 )
 
 
+ENGINE_NAME = "findthedotsAI"
+
+
 @dataclass
 class SegPrediction:
     """Per-pixel semantic prediction resized back to the original subplot crop resolution."""
@@ -129,11 +132,11 @@ class MLPlotEngine:
         seg_ok = self.is_seg_available()
         ocr_ok = self.is_ocr_available()
         if seg_ok and ocr_ok:
-            return "AI: SEG + OCR"
+            return f"{ENGINE_NAME} · SEG+OCR"
         if seg_ok:
-            return "AI: SEG"
+            return f"{ENGINE_NAME} · SEG"
         if ocr_ok:
-            return "AI: OCR"
+            return f"{ENGINE_NAME} · OCR"
         return "CLASSIC"
 
     def _get_seg_session(self):

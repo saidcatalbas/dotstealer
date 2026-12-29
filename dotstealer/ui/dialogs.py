@@ -71,6 +71,16 @@ class InfoDialog(QDialog):
         lbl_tag.setStyleSheet(f"color: {Palette.INK}; font-size: 12px;")
         lay.addWidget(lbl_tag)
 
+        lay.addWidget(self._field_label(tr(lang, "info_ai_hdr")))
+        lbl_ai = QLabel(tr(lang, "info_ai_body"))
+        lbl_ai.setWordWrap(True)
+        lbl_ai.setFont(mono_font(8))
+        lbl_ai.setStyleSheet(
+            f"background-color: {Palette.ALABASTER}; border: 1px solid {Palette.RULE}; "
+            f"padding: 7px 9px; color: {Palette.INK};"
+        )
+        lay.addWidget(lbl_ai)
+
         lay.addWidget(self._rule())
 
         # Contact row

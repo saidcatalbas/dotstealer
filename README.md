@@ -2,9 +2,12 @@
 
 Standalone, zero-dependency Windows precision plot digitizer designed as a faster, smarter alternative to WebPlotDigitizer.
 
-## Highlights (v0.3.0)
+## Highlights (v0.4.0 — Powered by `findthedotsAI`)
 
-- **Zero-dependency standalone `.exe`:** Double-click `dotstealer.exe` on Windows — no Python, browser, or external runtime required.
+- **Zero-dependency standalone `.exe`:** Double-click `dotstealer.exe` on Windows — no Python, browser, GPU, or internet required.
+- **Embedded `findthedotsAI` Engine (`5.18M` params · `19.9 MB` ONNX, offline CPU):**
+  - **Semantic Plot Parser (`plot_seg.onnx`, 3.72M params / 14.34 MB):** Fine-tuned SegFormer-B0 separating every subplot into 5 layers (`background`, `data_curve`, `data_bar`, `text_legend`, `ref_line`) — automatically masking framed/frameless legends, colored text annotations, and vertical bar `%` labels while excluding vertical/horizontal reference lines.
+  - **Zero-Click Axis Calibration (`tick_ocr.onnx`, 1.46M params / 5.58 MB):** Custom CRNN+BiLSTM+CTC scientific numeric OCR (trained from scratch on 200k scientific tick crops) paired with RANSAC linear/Log10 fitting and automatic `sharex`/`sharey` propagation across stacked subplots.
 - **Window-Agnostic Full-Screenshot Plot Localization:** Paste an uncropped full Windows desktop, browser, or PDF viewer screenshot (`Ctrl+V`). Theme-invariant directional ridge detection, per-subplot local background estimation, and scientific plot-likeness scoring automatically ignore taskbars, browser chrome, sidebars, paragraphs, LaTeX tables, and photographs—selecting only the real plot(s), even on dark desktops or dark-theme plots inside white webpages.
 - **Automatic Multi-Subplot Detection (1 to 8+ Subplots per Page):**
   - Automatically detects single full-page plots as well as multi-panel scientific pages (e.g., `2×4`, `4×2`, `2×2`, `3×3`, closed boxes, open L-axes, and zero-spacing `wspace=0` / `hspace=0` shared-spine grids).
@@ -46,7 +49,7 @@ Standalone, zero-dependency Windows precision plot digitizer designed as a faste
 
 ```powershell
 py -3.14 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install PySide6-Essentials numpy scipy pillow pyinstaller pytest
+.\.venv\Scripts\python.exe -m pip install PySide6-Essentials numpy scipy pillow onnxruntime pyinstaller pytest
 .\scripts\build_exe.ps1
 ```
 
